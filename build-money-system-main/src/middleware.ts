@@ -105,7 +105,6 @@ const PUBLIC_PAGES = new Set([
   "/signup",
   "/pricing",
   "/auth/callback",
-  "/auth/confirm",
 ]);
 const STATIC_PREFIXES = ["/_next/", "/favicon", "/robots.txt", "/sitemap"];
 const PUBLIC_DOCS_PREFIX = "/docs/";

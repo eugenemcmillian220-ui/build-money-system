@@ -22,7 +22,7 @@ Authorization: Bearer YOUR_SUPABASE_TOKEN
 
 These routes bypass the middleware session redirect:
 
-- Pages: `/`, `/login`, `/signup`, `/pricing`, `/auth/callback`, `/auth/confirm`, `/docs/*`
+- Pages: `/`, `/login`, `/signup`, `/pricing`, `/auth/callback`, `/docs/*`
 - Health: `GET /api/health`, `GET /api/health/check`, `GET /api/v1/health`
 - Webhooks: `POST /api/billing/webhook`, `POST /api/webhooks/stripe`
 - Self-authenticated: `/api/manifest/worker` (`x-worker-secret`), `/api/cron/*` (`Authorization: Bearer <CRON_SECRET>`)
