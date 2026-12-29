@@ -1,11 +1,12 @@
-// DA-060 FIX: TODO: Use Promise.all for parallel DB + memory lookups
-// DA-061 FIX: TODO: Consolidate data source (DB-only or memory-only, not both)
 export const dynamic = "force-dynamic";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { ok, fail } from "@/lib/api/response";
 import { NextRequest } from "next/server";
-import { loadProjectDB, saveProjectDB, deleteProjectDB, isDatabaseAvailable } from "@/lib/supabase/db";
-import { loadProject, saveProject } from "@/lib/memory";
+import {
+  loadProjectById,
+  saveProjectRecord,
+  deleteProjectRecord,
+} from "@/lib/project-store";
 import { Project } from "@/lib/types";
 
 
@@ -25,16 +26,7 @@ export async function GET(
 ): Promise<Response> {
   try {
     const { id } = await params;
-    let project: Project | null = null;
-
-    if (isDatabaseAvailable()) {
-      project = await loadProjectDB(id);
-    }
-    
-    // Fallback to memory
-    if (!project) {
-      project = loadProject(id) || null;
-    }
+    const project = await loadProjectById(id);
 
     if (!project) {
       return fail("PROJECT_NOT_FOUND", "Project not found", 404);
@@ -63,20 +55,12 @@ export async function PUT(
     const body = await request.json();
     const { files, description, schema, integrations, status, deployment, githubRepo } = body;
 
-    // Load existing project
-    let project: Project | null = null;
-    if (isDatabaseAvailable()) {
-      project = await loadProjectDB(id);
-    }
-    if (!project) {
-      project = loadProject(id) || null;
-    }
+    const project = await loadProjectById(id);
 
     if (!project) {
       return fail("PROJECT_NOT_FOUND", "Project not found", 404);
     }
 
-    // Update fields
     const updatedProject: Project = {
       ...project,
       files: files || project.files,
@@ -88,12 +72,7 @@ export async function PUT(
       githubRepo: githubRepo !== undefined ? githubRepo : project.githubRepo,
     };
 
-    if (isDatabaseAvailable()) {
-      await saveProjectDB(updatedProject);
-    } else {
-      saveProject(updatedProject);
-    }
-
+    await saveProjectRecord(updatedProject);
     return ok({ project: updatedProject });
   } catch (error) {
     console.error("Failed to update project:", error);
@@ -114,11 +93,7 @@ export async function DELETE(
 
   try {
     const { id } = await params;
-    
-    if (isDatabaseAvailable()) {
-      await deleteProjectDB(id);
-    }
-
+    await deleteProjectRecord(id);
     return ok({ deleted: true });
   } catch (error) {
     console.error("Failed to delete project:", error);

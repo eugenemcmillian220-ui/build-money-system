@@ -1,7 +1,7 @@
 
 -- Phase 19: Sovereign DAO & Tokenomics
 CREATE TABLE IF NOT EXISTS dao_proposals (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     description TEXT,
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS dao_proposals (
 );
 
 CREATE TABLE IF NOT EXISTS token_ledger (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
     owner_id UUID NOT NULL, -- Can be User ID or Agent ID
     token_type TEXT CHECK (token_type IN ('AGT', 'UGT')), -- Agent vs User Governance Tokens
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS token_ledger (
 );
 
 CREATE TABLE IF NOT EXISTS dao_votes (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     proposal_id UUID REFERENCES dao_proposals(id) ON DELETE CASCADE,
     voter_id UUID NOT NULL,
     vote_type TEXT CHECK (vote_type IN ('for', 'against')),

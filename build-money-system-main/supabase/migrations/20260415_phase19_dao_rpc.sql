@@ -7,6 +7,32 @@ ALTER TABLE public.dao_proposals
     ADD COLUMN IF NOT EXISTS org_id uuid,
     ADD COLUMN IF NOT EXISTS metadata jsonb DEFAULT '{}';
 
+-- Ensure token_ledger has the columns used by the RPCs below.
+-- Without these, the unique constraint and insert statements fail on a fresh database.
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_earned NUMERIC DEFAULT 0;
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_spent NUMERIC DEFAULT 0;
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS last_updated TIMESTAMPTZ DEFAULT now();
+ALTER TABLE public.token_ledger ALTER COLUMN owner_id DROP NOT NULL;
+
+UPDATE public.token_ledger
+SET user_id = COALESCE(user_id, owner_id::text, org_id::text),
+    total_earned = COALESCE(total_earned, balance, 0),
+    last_updated = COALESCE(last_updated, updated_at, now())
+WHERE user_id IS NULL OR total_earned IS NULL OR last_updated IS NULL;
+
+-- voting_history is referenced by distribute_voting_rewards and get_voting_history.
+CREATE TABLE IF NOT EXISTS public.voting_history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    proposal_id UUID NOT NULL REFERENCES public.dao_proposals(id) ON DELETE CASCADE,
+    voter_id TEXT NOT NULL,
+    vote TEXT NOT NULL CHECK (vote IN ('for', 'against')),
+    tokens_used INTEGER NOT NULL DEFAULT 1 CHECK (tokens_used > 0),
+    voted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reward_paid BOOLEAN NOT NULL DEFAULT false,
+    UNIQUE (proposal_id, voter_id)
+);
+
 -- Unique constraint for token ledger upsert
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'token_ledger_user_type_unique') THEN

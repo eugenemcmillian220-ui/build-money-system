@@ -1,6 +1,6 @@
 export const dynamic = "force-dynamic";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
-import { hiveMind, sanitizeKnowledgePattern } from "@/lib/hive-mind";
+import { hiveMind } from "@/lib/hive-mind";
 import { z } from "zod";
 
 
@@ -52,10 +52,9 @@ export async function GET(request: Request): Promise<Response> {
   if (!problem) return Response.json({ error: "Missing problem query" }, { status: 400 });
 
   try {
+    // recall() already strips sensitive fields before returning results
     const relevant = await hiveMind.recall(problem, tags);
-    // Strip sensitive fields and values before returning sync results
-    const safeResults = relevant.map(sanitizeKnowledgePattern);
-    return Response.json({ success: true, results: safeResults });
+    return Response.json({ success: true, results: relevant });
   } catch {
     return Response.json({ error: "Hive sync failed" }, { status: 500 });
   }

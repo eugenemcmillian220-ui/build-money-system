@@ -40,7 +40,7 @@ export interface KnowledgePattern {
 }
 
 // Sensitive keys are removed from sync results and stored patterns.
-const SENSITIVE_KEY_PATTERN = /(secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key|access[_-]?key|refresh[_-]?token|access[_-]?token|auth[_-]?token|session[_-]?id)/i;
+const SENSITIVE_KEY_PATTERN = /(secret|password|passwd|api[_-]?key|authorization|cookie|credential|private[_-]?key|access[_-]?key|token|session[_-]?id)/i;
 const ENV_KEY_PATTERN = /^(env|environment|env[_-]?vars?|variables|dotenv)$/i;
 
 function sanitizeString(value: string): string {
@@ -75,7 +75,7 @@ export function sanitizeKnowledgePattern(pattern: KnowledgePattern): KnowledgePa
   return {
     type: pattern.type,
     problem: sanitizeString(pattern.problem || ""),
-    solution: (sanitizeValue(pattern.solution || {}) as Record<string, unknown>),
+    solution: sanitizeValue(pattern.solution || {}) as Record<string, unknown>,
     tags: Array.isArray(pattern.tags) ? pattern.tags.map(sanitizeString) : [],
   };
 }

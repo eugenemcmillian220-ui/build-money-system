@@ -218,14 +218,17 @@ Export to GitHub.
 }
 ```
 
-**Response:**
+**Response (`202 Accepted`):**
 ```json
 {
   "success": true,
-  "repoUrl": "https://github.com/user/my-app",
-  "repoName": "my-app"
+  "queued": true,
+  "jobId": "uuid",
+  "statusUrl": "/api/github/status/uuid"
 }
 ```
+
+Poll `GET /api/github/status/[jobId]` for `status` (`queued`, `running`, `completed`, `failed`), `repoUrl`, and `error`.
 
 ## Phase 5: Production Security
 

@@ -1,8 +1,7 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { isVercelAvailable } from "@/lib/agent";
-import { loadProjectDB, isDatabaseAvailable } from "@/lib/supabase/db";
-import { loadProject } from "@/lib/memory";
+import { loadProjectById } from "@/lib/project-store";
 import { createVercelDeploy, getDeploymentStatus } from "@/lib/deploy";
 import { z } from "zod";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
@@ -43,14 +42,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
     }
 
-    // Load project
-    let project = null;
-    if (isDatabaseAvailable()) {
-      project = await loadProjectDB(projectId);
-    }
-    if (!project) {
-      project = loadProject(projectId) || null;
-    }
+    const project = await loadProjectById(projectId);
 
     if (!project) {
       return NextResponse.json(

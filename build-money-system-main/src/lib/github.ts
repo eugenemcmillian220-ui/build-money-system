@@ -42,13 +42,10 @@ export class GitHubError extends Error {
  * Remove tokens, env assignments and env var names from error text.
  */
 export function sanitizeGitHubError(message: string): string {
-  const secrets = [
-    process.env.GITHUB_ACCESS_TOKEN,
-    process.env.GITHUB_TOKEN,
-    process.env.GH_TOKEN,
-    serverEnv.GITHUB_ACCESS_TOKEN,
-    serverEnv.GITHUB_TOKEN,
-  ].filter((value): value is string => typeof value === "string" && value.length >= 4);
+  const secrets = new Set(
+    [process.env.GITHUB_ACCESS_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_TOKEN]
+      .filter((value): value is string => typeof value === "string" && value.length >= 4)
+  );
 
   let clean = message;
   for (const secret of secrets) {

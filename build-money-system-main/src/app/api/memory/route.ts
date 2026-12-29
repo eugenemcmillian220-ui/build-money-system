@@ -1,8 +1,7 @@
 export const dynamic = "force-dynamic";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { NextRequest, NextResponse } from "next/server";
-import { isDatabaseAvailable, listProjectsDB, saveProjectDB } from "@/lib/supabase/db";
-import { getAllProjects, saveProject } from "@/lib/memory";
+import { listProjects, saveProjectRecord } from "@/lib/project-store";
 import { Project } from "@/lib/types";
 import crypto from "crypto";
 
@@ -18,9 +17,7 @@ export async function GET(): Promise<Response> {
   if (isAuthError(authResult)) return authResult;
 
   try {
-    const projects: Project[] = isDatabaseAvailable()
-      ? await listProjectsDB()
-      : getAllProjects();
+    const projects = await listProjects();
 
     return NextResponse.json({ 
       projects,
@@ -65,11 +62,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         metadata: { learningType: type, data },
       };
 
-      if (isDatabaseAvailable()) {
-        await saveProjectDB(learningEntry);
-      } else {
-        saveProject(learningEntry);
-      }
+      await saveProjectRecord(learningEntry);
 
       return NextResponse.json({ success: true, entry: learningEntry }, { status: 201 });
     }

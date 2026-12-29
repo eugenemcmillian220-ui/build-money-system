@@ -222,7 +222,7 @@ export class DaoEngine {
     if (error) throw new Error(`Failed to execute proposal: ${error.message}`);
 
     console.log(`[DAO] Proposal ${proposalId} executed`);
-    return data as unknown as DaoProposal;
+    return data as DaoProposal;
   }
 
   /**
