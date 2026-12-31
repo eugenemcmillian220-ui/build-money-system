@@ -1,9 +1,9 @@
-// DA-071 FIX: TODO: Use structured LLM output instead of regex JSON extraction
 /**
  * Growth Engine Module - Phase 6 Upgrade
  * Real LLM-powered growth strategy generation (replaces hardcoded channel lists)
  */
 
+import { z } from "zod";
 import { callLLM, cleanJson } from "./llm";
 
 export interface Channel {
@@ -39,6 +39,33 @@ export interface Milestone {
   target: string;
 }
 
+const channelSchema = z.object({
+  name: z.string(),
+  type: z.enum(["organic", "paid", "partnership", "product-led"]),
+  estimatedCAC: z.string(),
+  timeToFirstResult: z.string(),
+  effort: z.enum(["low", "medium", "high"]),
+  tactics: z.array(z.string()),
+});
+
+const growthStrategySchema = z.object({
+  channels: z.array(channelSchema),
+  contentCalendar: z.array(z.object({
+    week: z.number(),
+    platform: z.string(),
+    type: z.string(),
+    topic: z.string(),
+  })),
+  viralMechanics: z.array(z.string()),
+  milestones: z.array(z.object({
+    day: z.number(),
+    goal: z.string(),
+    metric: z.string(),
+    target: z.string(),
+  })),
+  partnerships: z.array(z.string()),
+});
+
 export class GrowthEngine {
   async launchGrowth(idea: string): Promise<GrowthStrategy> {
     const prompt = `You are a Head of Growth at a top-tier B2B SaaS company. Create a comprehensive 90-day growth strategy for this product idea.
@@ -73,7 +100,7 @@ Include 3-5 channels, 8 content calendar items (week 1-4, 2 per week), 3 viral m
 
     try {
       const response = await callLLM([{ role: "user", content: prompt }], { temperature: 0.5 });
-      const parsed = JSON.parse(cleanJson(response)) as Omit<GrowthStrategy, "idea" | "generatedAt">;
+      const parsed = growthStrategySchema.parse(JSON.parse(cleanJson(response)));
       return { idea, ...parsed, generatedAt: new Date().toISOString() };
     } catch {
       return this.fallbackStrategy(idea);
