@@ -24,6 +24,9 @@ export async function GET(
   request: NextRequest,
   { params }: RouteParams
 ): Promise<Response> {
+  const authResult = await requireAuth();
+  if (isAuthError(authResult)) return authResult;
+
   try {
     const { id } = await params;
     const project = await loadProjectById(id);

@@ -9,12 +9,13 @@ import {
 } from "./types";
 import {
   isDatabaseAvailable,
-  saveProjectDB,
-  loadProjectDB,
-  listProjectsDB,
   updateProjectStatus,
 } from "./supabase/db";
-import { saveProject, loadProject, getAllProjects } from "./memory";
+import {
+  loadProjectById,
+  listProjects,
+  saveProjectRecord,
+} from "./project-store";
 import { createVercelDeploy, isVercelAvailable } from "./deploy";
 import { exportToGitHub as exportToGitHubRepo, isGitHubAvailable } from "./github";
 
@@ -142,37 +143,14 @@ export class AppBuildAgent {
   }
 
   private async persistProject(project: Project): Promise<void> {
-    if (isDatabaseAvailable()) {
-      try {
-        await saveProjectDB(project);
-      } catch (e) {
-        console.error("[CRITICAL] Database persistence failed", e);
-        saveProject(project);
-      }
-    } else {
-      saveProject(project);
-    }
+    await saveProjectRecord(project);
   }
 }
 
 export async function loadProjectFromStorage(id: string): Promise<Project | null> {
-  if (isDatabaseAvailable()) {
-    try {
-      return await loadProjectDB(id);
-    } catch (e) {
-      console.error("Database load failed", e);
-    }
-  }
-  return loadProject(id) ?? null;
+  return loadProjectById(id);
 }
 
 export async function listProjectsFromStorage(): Promise<Project[]> {
-  if (isDatabaseAvailable()) {
-    try {
-      return await listProjectsDB();
-    } catch (e) {
-      console.error("Database list failed", e);
-    }
-  }
-  return getAllProjects();
+  return listProjects();
 }

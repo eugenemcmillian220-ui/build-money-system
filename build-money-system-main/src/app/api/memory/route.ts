@@ -44,30 +44,32 @@ export async function POST(request: NextRequest): Promise<Response> {
     const body = await request.json();
     const { type, data } = body;
 
-    if (!type || !data) {
+    if (!type || data === undefined || data === null) {
       return NextResponse.json(
         { error: "type and data are required" },
         { status: 400 }
       );
     }
 
-    // For learning data, create a project-like entry
-    if (type === "learning") {
-      const learningEntry: Project = {
-        id: crypto.randomUUID(),
-        files: {},
-        description: `Learning: ${JSON.stringify(data).slice(0, 100)}`,
-        timestamp: Date.now(),
-        createdAt: new Date().toISOString(),
-        metadata: { learningType: type, data },
-      };
-
-      await saveProjectRecord(learningEntry);
-
-      return NextResponse.json({ success: true, entry: learningEntry }, { status: 201 });
+    if (type !== "learning") {
+      return NextResponse.json(
+        { error: "Unsupported memory type" },
+        { status: 400 }
+      );
     }
 
-    return NextResponse.json({ success: true, message: "Memory stored" });
+    // Learning data is stored as a project-like entry.
+    const learningEntry: Project = {
+      id: crypto.randomUUID(),
+      files: {},
+      description: `Learning: ${JSON.stringify(data).slice(0, 100)}`,
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+      metadata: { learningType: type, data },
+    };
+
+    await saveProjectRecord(learningEntry);
+    return NextResponse.json({ success: true, entry: learningEntry }, { status: 201 });
   } catch (error) {
     console.error("Failed to store memory:", error);
     return NextResponse.json(

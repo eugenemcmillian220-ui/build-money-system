@@ -92,7 +92,9 @@ function validateCsrf(request: NextRequest): NextResponse | null {
 
   if (!sourceOrigin || !allowedOrigins.includes(sourceOrigin)) {
     console.warn("[middleware] CSRF blocked — origin:", sourceOrigin, "allowed:", allowedOrigins);
-    return NextResponse.json({ error: "CSRF validation failed" }, { status: 403 });
+    const response = NextResponse.json({ error: "CSRF validation failed" }, { status: 403 });
+    applySecurityHeaders(response);
+    return response;
   }
 
   return null;

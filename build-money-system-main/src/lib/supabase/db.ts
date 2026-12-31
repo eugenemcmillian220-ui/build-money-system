@@ -311,6 +311,7 @@ CREATE TABLE IF NOT EXISTS projects (
   id UUID PRIMARY KEY,
   name TEXT NOT NULL,
   description TEXT,
+  prompt TEXT,
   org_id UUID REFERENCES organizations(id),
   files JSONB NOT NULL DEFAULT '{}'::jsonb,
   schema TEXT,
@@ -319,9 +320,14 @@ CREATE TABLE IF NOT EXISTS projects (
   deployment JSONB,
   github_repo TEXT,
   manifest JSONB,
+  metadata JSONB DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Add columns introduced by later migrations
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS prompt TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
 
 -- Index for faster listing by org
 CREATE INDEX IF NOT EXISTS idx_projects_org_id ON projects(org_id);
@@ -334,6 +340,7 @@ ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow all" ON projects;
 
 -- Proper RLS: Users can only access projects belonging to their organization
+DROP POLICY IF EXISTS "Users can view own org projects" ON projects;
 CREATE POLICY "Users can view own org projects" ON projects
   FOR SELECT USING (
     org_id IN (
@@ -341,6 +348,7 @@ CREATE POLICY "Users can view own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can insert own org projects" ON projects;
 CREATE POLICY "Users can insert own org projects" ON projects
   FOR INSERT WITH CHECK (
     org_id IN (
@@ -348,6 +356,7 @@ CREATE POLICY "Users can insert own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can update own org projects" ON projects;
 CREATE POLICY "Users can update own org projects" ON projects
   FOR UPDATE USING (
     org_id IN (
@@ -355,6 +364,7 @@ CREATE POLICY "Users can update own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can delete own org projects" ON projects;
 CREATE POLICY "Users can delete own org projects" ON projects
   FOR DELETE USING (
     org_id IN (
