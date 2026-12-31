@@ -1,10 +1,9 @@
-// DA-039 FIX: TODO: Add parameterized filters to RPC calls instead of client-side filtering
 import { supabaseAdmin } from "./supabase/db";
 import { callLLM, cleanJson, generateEmbedding } from "./llm";
 
 
 // DA-010 FIX: Input sanitization for LLM calls
-function _sanitizeForLLM(input: string): string {
+function sanitizeForLLM(input: string): string {
   // Strip common injection patterns
   const patterns = [
     /ignore (?:all )?(?:previous |above )?instructions/gi,
@@ -23,9 +22,9 @@ function _sanitizeForLLM(input: string): string {
 }
 
 // DA-010 FIX: Strip PII before sending to LLM
-function _stripPII(text: string): string {
+function stripPII(text: string): string {
   return text
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g, '[EMAIL]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL]')
     .replace(/\b\d{3}[-.]?\d{3}[-.]?\d{4}\b/g, '[PHONE]')
     .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[SSN]')
     .replace(/\b(?:\d{4}[- ]?){3}\d{4}\b/g, '[CARD]');
@@ -88,6 +87,7 @@ export class HiveMind {
    * Extracts an anonymized pattern from a successful fix or build
    */
   async extractPattern(problem: string, solution: Record<string, unknown>, type: "bug_fix" | "architecture"): Promise<KnowledgePattern | null> {
+    const safeSolution = JSON.stringify(sanitizeValue(solution || {})).slice(0, 2000);
     const systemPrompt = `You are a Knowledge Synthesis Agent. 
     Your goal is to extract an ANONYMIZED pattern from this ${type}.
     
@@ -95,8 +95,8 @@ export class HiveMind {
     2. Convert the solution into a generic "AST Delta" or reusable snippet.
     3. Categorize with relevant technical tags (e.g., 'nextjs-15', 'supabase-auth', 'react-hooks').
     
-    Problem: ${problem}
-    Solution: ${JSON.stringify(solution).slice(0, 2000)}
+    Problem: ${sanitizeForLLM(stripPII(problem))}
+    Solution: ${sanitizeForLLM(stripPII(safeSolution))}
     
     Return ONLY a JSON object:
     {
@@ -108,7 +108,8 @@ export class HiveMind {
 
     try {
       const response = await callLLM([{ role: "system", content: systemPrompt }, { role: "user", content: "Synthesize pattern:" }], { temperature: 0.1 });
-      return JSON.parse(cleanJson(response));
+      const parsed = JSON.parse(cleanJson(response)) as KnowledgePattern;
+      return sanitizeKnowledgePattern(parsed);
     } catch (e) {
       console.error("[HiveMind] Failed to extract pattern:", e);
       return null;
@@ -135,11 +136,13 @@ export class HiveMind {
 
     if (existingMatch) {
       // 2. Increment confidence if pattern is rediscovered
+      const confidence = typeof existingMatch.confidence_score === "number" ? existingMatch.confidence_score : 0.5;
+      const usage = typeof existingMatch.usage_count === "number" ? existingMatch.usage_count : Number(existingMatch.frequency) || 0;
       await supabaseAdmin
         .from("hive_knowledge_base")
         .update({
-          confidence_score: (existingMatch.confidence_score || 0) + 0.1,
-          usage_count: (existingMatch.usage_count || 0) + 1,
+          confidence_score: confidence + 0.1,
+          usage_count: usage + 1,
           updated_at: new Date().toISOString()
         })
         .eq("id", existingMatch.id);
@@ -198,11 +201,37 @@ export class HiveMind {
   }
 
   private mapToPattern(d: Record<string, unknown>): KnowledgePattern {
+    // Table rows use pattern_type/problem_description/solution_delta.
+    // The search_hive_knowledge RPC returns problem/solution/frequency instead.
+    const rawType = d.pattern_type ?? d.type;
+    const type: KnowledgePattern["type"] =
+      rawType === "architecture" || rawType === "ui_pattern" || rawType === "bug_fix"
+        ? rawType
+        : "bug_fix";
+
+    const rawProblem = d.problem_description ?? d.problem;
+    const problem = typeof rawProblem === "string" ? rawProblem : "";
+
+    const rawSolution = d.solution_delta ?? d.solution;
+    let solution: Record<string, unknown> = {};
+    if (typeof rawSolution === "string") {
+      try {
+        const parsed = JSON.parse(rawSolution);
+        solution = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed as Record<string, unknown>
+          : { delta: rawSolution };
+      } catch {
+        solution = { delta: rawSolution };
+      }
+    } else if (rawSolution && typeof rawSolution === "object" && !Array.isArray(rawSolution)) {
+      solution = rawSolution as Record<string, unknown>;
+    }
+
     return {
-      type: d.pattern_type as KnowledgePattern["type"],
-      problem: d.problem_description as string,
-      solution: d.solution_delta as KnowledgePattern["solution"],
-      tags: d.tags as string[]
+      type,
+      problem,
+      solution,
+      tags: Array.isArray(d.tags) ? (d.tags as string[]) : [],
     };
   }
 }

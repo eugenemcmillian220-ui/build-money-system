@@ -45,6 +45,9 @@ export async function POST(request: Request): Promise<Response> {
  * Recalls relevant knowledge from the Hive Mind
  */
 export async function GET(request: Request): Promise<Response> {
+  const authResult = await requireAuth();
+  if (isAuthError(authResult)) return authResult;
+
   const { searchParams } = new URL(request.url);
   const problem = searchParams.get("problem");
   const tags = searchParams.get("tags")?.split(",") || [];

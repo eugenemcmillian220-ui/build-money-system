@@ -8,7 +8,6 @@ import { z } from "zod";
 
 
 export const runtime = "nodejs";
-export const maxDuration = 280;
 
 const githubExportSchema = z.object({
   projectId: z.string().uuid("Invalid project ID"),
@@ -39,7 +38,7 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     const { projectId, repoName } = parsed.data;
 
-    if (!isGitHubAvailable()) {
+    if (!isGitHubAvailable(authResult.user.id)) {
       return NextResponse.json(
         { error: "GitHub integration not configured." },
         { status: 503 }
@@ -74,13 +73,6 @@ export async function POST(request: NextRequest): Promise<Response> {
     const safeMessage = sanitizeGitHubError(error instanceof Error ? error.message : "Unknown error");
     console.error("GitHub export error:", safeMessage);
 
-    if (error instanceof Error && error.message.includes("already exists")) {
-      return NextResponse.json(
-        { error: "Repository already exists" },
-        { status: 409 }
-      );
-    }
-
     return NextResponse.json(
       { error: "GitHub export failed" },
       { status: 500 }
@@ -93,6 +85,9 @@ export async function POST(request: NextRequest): Promise<Response> {
  * Check GitHub integration status
  */
 export async function GET(): Promise<Response> {
+  const authResult = await requireAuth();
+  if (isAuthError(authResult)) return authResult;
+
   return NextResponse.json({
     available: isGitHubAvailable(),
     message: isGitHubAvailable() 

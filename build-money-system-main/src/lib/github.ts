@@ -9,13 +9,28 @@ import { serverEnv } from "@/lib/env";
 import { FileMap } from "./types";
 
 
+function githubUserTokens(): Record<string, unknown> {
+  const raw = process.env.GITHUB_USER_TOKENS;
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
- * Get GitHub token for operations (DA-008).
- * TODO: Implement per-user GitHub OAuth token storage.
+ * Get a GitHub token for a user, falling back to the server token.
+ * Set GITHUB_USER_TOKENS to a JSON object that maps user IDs to tokens.
  */
-export function getGitHubToken(_userId?: string): string | null {
-  // TODO: Implement per-user GitHub OAuth token storage
-  // For now, use server env tokens
+export function getGitHubToken(userId?: string): string | null {
+  if (userId) {
+    const token = githubUserTokens()[userId];
+    if (typeof token === "string" && token.length > 0) return token;
+  }
   return serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN || null;
 }
 
@@ -43,8 +58,12 @@ export class GitHubError extends Error {
  */
 export function sanitizeGitHubError(message: string): string {
   const secrets = new Set(
-    [process.env.GITHUB_ACCESS_TOKEN, process.env.GITHUB_TOKEN, process.env.GH_TOKEN]
-      .filter((value): value is string => typeof value === "string" && value.length >= 4)
+    [
+      process.env.GITHUB_ACCESS_TOKEN,
+      process.env.GITHUB_TOKEN,
+      process.env.GH_TOKEN,
+      ...Object.values(githubUserTokens()),
+    ].filter((value): value is string => typeof value === "string" && value.length >= 4)
   );
 
   let clean = message;
@@ -66,9 +85,10 @@ export function sanitizeGitHubError(message: string): string {
 export async function exportToGitHub(
   repoName: string,
   files: FileMap,
-  description?: string
+  description?: string,
+  userId?: string
 ): Promise<GitHubExportResult> {
-  const token = serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN;
+  const token = getGitHubToken(userId);
 
   if (!token) {
     return {
@@ -283,8 +303,8 @@ npm run dev
 /**
  * Check if GitHub integration is available
  */
-export function isGitHubAvailable(): boolean {
-  return !!(serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN);
+export function isGitHubAvailable(userId?: string): boolean {
+  return !!getGitHubToken(userId);
 }
 
 /**

@@ -93,16 +93,16 @@ async function updateGithubExportJob(
 }
 
 async function runGithubExportJob(jobId: string): Promise<void> {
-  const job = await getGithubExportJob(jobId);
-  if (!job) return;
-
   try {
+    const job = await getGithubExportJob(jobId);
+    if (!job) return;
+
     await updateGithubExportJob(jobId, { status: "running" });
 
     const project = await loadProjectById(job.project_id);
     if (!project) throw new Error("Project not found");
 
-    const result = await exportToGitHub(job.repo_name, project.files, project.description);
+    const result = await exportToGitHub(job.repo_name, project.files, project.description, job.user_id);
     if (!result.success) {
       await updateGithubExportJob(jobId, {
         status: "failed",
