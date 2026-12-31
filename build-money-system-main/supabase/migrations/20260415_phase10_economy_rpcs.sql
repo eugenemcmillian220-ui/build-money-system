@@ -75,5 +75,13 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
 -- DA-019 FIX: Prevent negative balances at the DB level
-ALTER TABLE organizations ADD CONSTRAINT IF NOT EXISTS balance_non_negative 
-  CHECK (credit_balance >= 0);
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'balance_non_negative'
+      AND conrelid = 'public.organizations'::regclass
+  ) THEN
+    ALTER TABLE organizations ADD CONSTRAINT balance_non_negative
+      CHECK (credit_balance >= 0) NOT VALID;
+  END IF;
+END $$;

@@ -10,7 +10,7 @@ ALTER TABLE public.dao_proposals
 -- Ensure token_ledger has the columns used by the RPCs below.
 -- Without these, the unique constraint and insert statements fail on a fresh database.
 ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS user_id TEXT;
-ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_earned NUMERIC DEFAULT 0;
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_earned NUMERIC;
 ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_spent NUMERIC DEFAULT 0;
 ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS last_updated TIMESTAMPTZ DEFAULT now();
 ALTER TABLE public.token_ledger ALTER COLUMN owner_id DROP NOT NULL;
@@ -20,6 +20,8 @@ SET user_id = COALESCE(user_id, owner_id::text, org_id::text),
     total_earned = COALESCE(total_earned, balance, 0),
     last_updated = COALESCE(last_updated, updated_at, now())
 WHERE user_id IS NULL OR total_earned IS NULL OR last_updated IS NULL;
+
+ALTER TABLE public.token_ledger ALTER COLUMN total_earned SET DEFAULT 0;
 
 -- voting_history is referenced by distribute_voting_rewards and get_voting_history.
 CREATE TABLE IF NOT EXISTS public.voting_history (

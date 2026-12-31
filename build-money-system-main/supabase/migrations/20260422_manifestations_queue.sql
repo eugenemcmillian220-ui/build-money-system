@@ -29,7 +29,8 @@ CREATE INDEX IF NOT EXISTS idx_manifestations_status
 
 ALTER TABLE public.manifestations ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY IF NOT EXISTS "Users can view their own manifestations"
+DROP POLICY IF EXISTS "Users can view their own manifestations" ON public.manifestations;
+CREATE POLICY "Users can view their own manifestations"
     ON public.manifestations FOR SELECT
     USING (
         user_id = auth.uid()

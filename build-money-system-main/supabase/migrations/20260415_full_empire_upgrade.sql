@@ -6,6 +6,7 @@
 -- ── ECONOMY FUNCTIONS ──
 
 -- Function to decrement organization credit balance
+DROP FUNCTION IF EXISTS decrement_org_balance(UUID, NUMERIC);
 CREATE OR REPLACE FUNCTION decrement_org_balance(org_id UUID, amount NUMERIC)
 RETURNS VOID AS $$
 BEGIN

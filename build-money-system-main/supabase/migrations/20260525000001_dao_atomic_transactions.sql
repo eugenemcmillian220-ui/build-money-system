@@ -10,7 +10,7 @@
 -- dao_proposals columns expected by the DAO engine
 ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS proposed_by TEXT;
 ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS proposal_type TEXT;
-ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS quorum_required INTEGER DEFAULT 10;
+ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS quorum_required INTEGER;
 ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS execution_payload JSONB;
 ALTER TABLE public.dao_proposals ADD COLUMN IF NOT EXISTS executed_at TIMESTAMPTZ;
 
@@ -19,6 +19,8 @@ SET proposed_by = COALESCE(proposed_by, proposer_id::text),
     proposal_type = COALESCE(proposal_type, type),
     quorum_required = COALESCE(quorum_required, threshold, 10)
 WHERE proposed_by IS NULL OR proposal_type IS NULL OR quorum_required IS NULL;
+
+ALTER TABLE public.dao_proposals ALTER COLUMN quorum_required SET DEFAULT 10;
 
 -- Legacy status constraint only allowed active/passed/rejected/executed.
 DO $$
@@ -36,15 +38,24 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Map legacy statuses before adding the new constraint.
+UPDATE public.dao_proposals
+SET status = CASE status
+    WHEN 'active' THEN 'open'
+    WHEN 'passed' THEN 'approved'
+    ELSE status
+END
+WHERE status IN ('active', 'passed');
+
 ALTER TABLE public.dao_proposals
     ADD CONSTRAINT dao_proposals_status_check
     CHECK (status IN ('open', 'approved', 'rejected', 'executed', 'expired'));
 
 -- token_ledger columns expected by the DAO engine
 ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS user_id TEXT;
-ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_earned NUMERIC DEFAULT 0;
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_earned NUMERIC;
 ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS total_spent NUMERIC DEFAULT 0;
-ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS last_updated TIMESTAMPTZ DEFAULT now();
+ALTER TABLE public.token_ledger ADD COLUMN IF NOT EXISTS last_updated TIMESTAMPTZ;
 ALTER TABLE public.token_ledger ALTER COLUMN owner_id DROP NOT NULL;
 
 UPDATE public.token_ledger
@@ -52,6 +63,9 @@ SET user_id = COALESCE(user_id, owner_id::text, org_id::text),
     total_earned = COALESCE(total_earned, balance, 0),
     last_updated = COALESCE(last_updated, updated_at, now())
 WHERE user_id IS NULL OR total_earned IS NULL OR last_updated IS NULL;
+
+ALTER TABLE public.token_ledger ALTER COLUMN total_earned SET DEFAULT 0;
+ALTER TABLE public.token_ledger ALTER COLUMN last_updated SET DEFAULT now();
 
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'token_ledger_user_type_unique') THEN
@@ -244,8 +258,8 @@ BEGIN
         RAISE EXCEPTION 'Already voted on this proposal';
     END IF;
 
-    INSERT INTO public.voting_history (proposal_id, voter_id, vote, tokens_used)
-    VALUES (p_proposal_id, p_voter_id, p_vote, p_tokens_used)
+    INSERT INTO public.voting_history (proposal_id, voter_id, vote, tokens_used, reward_paid)
+    VALUES (p_proposal_id, p_voter_id, p_vote, p_tokens_used, true)
     RETURNING * INTO v_vote;
 
     IF p_vote = 'for' THEN

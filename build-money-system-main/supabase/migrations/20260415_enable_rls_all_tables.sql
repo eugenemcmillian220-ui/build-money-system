@@ -3,6 +3,23 @@
 -- Run this in Supabase SQL Editor or via supabase db push
 -- Date: 2026-04-15
 
+-- Some legacy tables predate org_id. Add it before org-scoped policies.
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'ad_campaigns', 'agent_skills', 'code_chunks', 'community_channels',
+    'community_interactions', 'compliance_reports', 'consolidated_projects',
+    'hive_knowledge_base', 'ip_vault', 'legal_entities', 'legal_vault',
+    'marketing_posts', 'marketing_videos', 'merger_proposals', 'negotiation_logs',
+    'project_performance', 'rd_test_projects', 'regional_configs', 'research_trends',
+    'revenue_share_payouts', 'seo_articles', 'trend_scouting', 'vendor_relations',
+    'viral_launches'
+  ] LOOP
+    EXECUTE format('ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS org_id UUID REFERENCES organizations(id) ON DELETE CASCADE', t);
+  END LOOP;
+END $$;
+
 -- ============================================================
 -- 1. ORGANIZATIONS & MEMBERSHIP (Critical - financial data)
 -- ============================================================

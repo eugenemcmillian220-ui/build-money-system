@@ -37,6 +37,30 @@ CREATE TABLE IF NOT EXISTS org_members (
 CREATE INDEX IF NOT EXISTS idx_org_members_org_id ON org_members(org_id);
 CREATE INDEX IF NOT EXISTS idx_org_members_user_id ON org_members(user_id);
 
+-- Base projects table (matches supabase/schema.sql; keeps migrations runnable on a fresh database)
+CREATE TABLE IF NOT EXISTS projects (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(255) NOT NULL,
+  description TEXT,
+  prompt TEXT NOT NULL DEFAULT '',
+  files JSONB NOT NULL DEFAULT '{}',
+  schema TEXT,
+  integrations TEXT[] DEFAULT '{}',
+  status_phase TEXT DEFAULT 'planning',
+  status_current_pass INTEGER DEFAULT 0,
+  status_total_passes INTEGER DEFAULT 3,
+  status_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  github_repo VARCHAR(500),
+  github_url TEXT,
+  user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  is_public BOOLEAN DEFAULT false,
+  tags TEXT[] DEFAULT '{}',
+  manifest JSONB DEFAULT '{}',
+  metadata JSONB DEFAULT '{}'
+);
+
 -- Add org_id to projects table if not already present
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS org_id UUID REFERENCES organizations(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_projects_org_id ON projects(org_id);

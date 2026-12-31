@@ -1414,7 +1414,7 @@ CREATE OR REPLACE FUNCTION increment_affiliate_earnings(
   p_affiliate_id UUID,
   p_amount DECIMAL
 )
-RETURNS VOID AS $
+RETURNS VOID AS $$
 BEGIN
   UPDATE affiliates
   SET 
@@ -1422,20 +1422,20 @@ BEGIN
     pending_payout = pending_payout + p_amount
   WHERE id = p_affiliate_id;
 END;
-$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
 
 -- RPC function to increment org balance (for economy)
 CREATE OR REPLACE FUNCTION increment_org_balance(
   org_id UUID,
   amount DECIMAL
 )
-RETURNS VOID AS $
+RETURNS VOID AS $$
 BEGIN
   UPDATE organizations
   SET credit_balance = credit_balance + amount
   WHERE id = org_id;
 END;
-$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
 
 -- Add RLS policies for billing tables
 ALTER TABLE lifetime_licenses ENABLE ROW LEVEL SECURITY;
