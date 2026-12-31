@@ -1,4 +1,3 @@
-// DA-033 FIX: TODO: Lazy-instantiate agents on demand instead of creating all at startup
 import { AppBuildAgent } from "./agent";
 import { FileMap, ProjectStatus } from "./types";
 import { LLMError } from "./llm";
@@ -27,7 +26,6 @@ export interface SwarmTask {
 }
 
 export class AgentSwarm {
-  private agents: Map<string, AppBuildAgent> = new Map();
   private tasks: SwarmTask[] = [];
 
   private roles: AgentRole[] = [
