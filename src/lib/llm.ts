@@ -79,13 +79,17 @@ export function parseMultiFileJson(content: string): { files: FileMap } {
   if (first !== -1 && last > first) candidates.push(raw.slice(first, last + 1));
 
   for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate) as { files?: FileMap };
-      if (parsed && parsed.files && typeof parsed.files === "object") {
-        return { files: parsed.files };
+    // The code model sometimes stops after closing the files object but omits
+    // the final closing brace of the outer object. Try up to three closers.
+    for (const suffix of ["", "}", "}}", "}}}"]) {
+      try {
+        const parsed = JSON.parse(candidate + suffix) as { files?: FileMap };
+        if (parsed && parsed.files && typeof parsed.files === "object") {
+          return { files: parsed.files };
+        }
+      } catch {
+        // Try the next repair or candidate.
       }
-    } catch {
-      // Try the next candidate.
     }
   }
   throw new LLMError("Failed to parse multi-file JSON: no valid files object found");
@@ -363,7 +367,7 @@ REQUIRED OUTPUT SHAPE:
 - Use "src/" prefixed paths (for example src/app/page.tsx).
 - You MUST include src/app/layout.tsx and src/app/page.tsx with a visible landing page UI.
 - You MUST include at least one React component under src/components/.
-- Keep each file short so the whole JSON fits in 8192 tokens.
+- Keep each file concise so the whole JSON fits in one response.
 ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
 
   const specJson = JSON.stringify(spec, null, 2);
@@ -388,7 +392,7 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
       for await (const chunk of streamLLM(messages, {
         model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
         temperature: attempt === 1 ? 0.7 : 0.5,
-        maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
+        maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
       })) {
         contentParts.push(chunk);
@@ -466,7 +470,7 @@ async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: n
   for await (const chunk of streamLLM(messages, {
     model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
     temperature,
-    maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
+    maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
     timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
   })) {
     parts.push(chunk);
