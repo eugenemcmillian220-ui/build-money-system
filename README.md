@@ -130,9 +130,9 @@ The swarm and the model router use one allowlist: the `ALLOWED_MODELS` environme
 | Variable | Default | Purpose |
 |---|---|---|
 | `ALLOWED_MODELS` | `OLLAMA_MODELS` | Comma-separated allowlist of models for the swarm and router |
-| `SWARM_CONCURRENCY` | `3` | Builder tasks that run at the same time |
-| `OLLAMA_SWARM_MAX_TOKENS` | `4096` | Max tokens per builder task |
-| `OLLAMA_SWARM_TIMEOUT_MS` | `110000` | Timeout per builder task |
+| `SWARM_CONCURRENCY` | `5` | Builder tasks that run at the same time |
+| `OLLAMA_SWARM_MAX_TOKENS` | `12000` | Max tokens per builder task |
+| `OLLAMA_SWARM_TIMEOUT_MS` | `90000` | Timeout per builder task |
 | `OLLAMA_TIMEOUT_MS` | `120000` | Timeout for other streaming calls |
 
 ---

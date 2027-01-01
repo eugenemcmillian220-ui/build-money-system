@@ -210,7 +210,7 @@ export class AgentSwarm {
     const combinedFiles: FileMap = {};
     const specJson = JSON.stringify(spec, null, 2);
     const projectFiles = targets.join(", ");
-    const concurrency = Number(process.env.SWARM_CONCURRENCY ?? 3);
+    const concurrency = Number(process.env.SWARM_CONCURRENCY ?? 5);
 
     const runBuilder = async (task: SwarmTask): Promise<void> => {
       task.status = "running";
@@ -247,8 +247,8 @@ Generate these files now as JSON.`;
           {
             model: task.model,
             temperature: 0.35,
-            maxTokens: Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 4096),
-            timeout: Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 110_000),
+            maxTokens: Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 12_000),
+            timeout: Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 90_000),
             acceptedPaths: task.files,
           }
         );

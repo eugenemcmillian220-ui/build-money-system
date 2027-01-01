@@ -475,39 +475,69 @@ export async function generateFilesFromMessages(
   messages: ChatMessage[],
   options: { model: string; temperature?: number; maxTokens?: number; timeout?: number; acceptedPaths?: string[] }
 ): Promise<FileMap> {
-  const parts: string[] = [];
-  for await (const chunk of streamLLM(messages, {
-    model: options.model,
-    temperature: options.temperature ?? 0.3,
-    maxTokens: options.maxTokens ?? Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 4096),
-    timeout: options.timeout ?? Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 110_000),
-  })) {
-    parts.push(chunk);
-  }
-  const content = parts.join("");
-  let files: FileMap;
-  try {
-    files = parseMultiFileJson(content).files;
-  } catch (e) {
-    const salvaged = salvageFilesJson(content);
-    if (!salvaged) throw e;
-    logger.warn("Recovered complete files from partial swarm output", {
-      model: options.model,
-      fileCount: Object.keys(salvaged).length,
-    });
-    files = salvaged;
-  }
-  if (options.acceptedPaths) {
+  const maxTokens = options.maxTokens ?? Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 12_000);
+  const timeout = options.timeout ?? Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 90_000);
+  let lastError: Error = new Error("Swarm file generation failed");
+  let lastHead = "";
+
+  const filterToAccepted = (files: FileMap): FileMap => {
+    if (!options.acceptedPaths) return files;
     const allowed = new Set(options.acceptedPaths);
     const filtered: FileMap = {};
-    for (const [path, contentValue] of Object.entries(files)) {
-      if (allowed.has(path) && typeof contentValue === "string" && contentValue.trim().length > 0) {
-        filtered[path] = contentValue;
+    for (const [path, value] of Object.entries(files)) {
+      if (allowed.has(path) && typeof value === "string" && value.trim().length > 0) {
+        filtered[path] = value;
       }
     }
     return filtered;
+  };
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const parts: string[] = [];
+    for await (const chunk of streamLLM(messages, {
+      model: options.model,
+      temperature: attempt === 1 ? options.temperature ?? 0.3 : 0.1,
+      maxTokens,
+      timeout,
+    })) {
+      parts.push(chunk);
+    }
+    const content = parts.join("");
+    lastHead = content.slice(0, 200);
+
+    let files: FileMap | null = null;
+    try {
+      files = parseMultiFileJson(content).files;
+    } catch (e) {
+      const salvaged = salvageFilesJson(content);
+      if (salvaged) {
+        logger.warn("Recovered complete files from partial swarm output", {
+          model: options.model,
+          fileCount: Object.keys(salvaged).length,
+        });
+        files = salvaged;
+      } else {
+        lastError = e instanceof Error ? e : new Error(String(e));
+      }
+    }
+
+    const filtered = files ? filterToAccepted(files) : {};
+    const wanted = options.acceptedPaths?.length ?? 0;
+    if (files && (wanted === 0 || Object.keys(filtered).length > 0)) {
+      return filtered;
+    }
+
+    logger.warn("Swarm file attempt failed", {
+      model: options.model,
+      attempt,
+      maxTokens,
+      contentLength: content.length,
+      contentHead: lastHead,
+      error: files ? "No assigned file paths in response" : lastError.message,
+    });
   }
-  return files;
+
+  throw lastError;
 }
 
 /**
