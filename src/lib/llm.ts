@@ -377,6 +377,7 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
   const buildStart = Date.now();
 
   for (let attempt = 1; attempt <= MAX_BUILD_RETRIES + 1; attempt++) {
+    const contentParts: string[] = [];
     try {
       logger.debug("buildFromSpec attempt starting", {
         attempt,
@@ -384,15 +385,15 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
         specName: spec.name,
         featureCount: spec.features?.length ?? 0,
       });
-      let content = "";
       for await (const chunk of streamLLM(messages, {
         model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
         temperature: attempt === 1 ? 0.7 : 0.5,
         maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
       })) {
-        content += chunk;
+        contentParts.push(chunk);
       }
+      const content = contentParts.join("");
       const parsed = parseMultiFileJson(content);
       logger.info("buildFromSpec succeeded", {
         attempt,
@@ -402,10 +403,14 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
       return parsed.files;
     } catch (e) {
       lastError = e instanceof Error ? e : new Error(String(e));
+      const raw = contentParts.join("");
       logger.warn("buildFromSpec attempt failed", {
         attempt,
         error: lastError.message,
         durationMs: Date.now() - buildStart,
+        contentLength: raw.length,
+        contentHead: raw.slice(0, 200),
+        contentTail: raw.slice(-200),
       });
     }
   }
