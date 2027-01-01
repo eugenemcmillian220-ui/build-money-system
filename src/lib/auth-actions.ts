@@ -41,11 +41,12 @@ async function ensurePersonalOrg(supabase: SupabaseClient, user: User, email: st
       name: adminTier ? "Admin Workspace" : "Personal Workspace",
       slug,
       owner_id: user.id,
+      // Give new workspaces the same 100 free credits as the new profile.
+      credit_balance: adminTier ? ADMIN_CREDIT_BALANCE : 100,
       metadata: { created_by: user.id, admin: adminTier },
     };
     if (adminTier) {
       insertPayload.billing_tier = ADMIN_FREE_TIER;
-      insertPayload.credit_balance = ADMIN_CREDIT_BALANCE;
     }
 
     const { data: newOrg, error: insertError } = await db
