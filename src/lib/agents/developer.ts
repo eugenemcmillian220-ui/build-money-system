@@ -81,7 +81,7 @@ export async function runDeveloperAgent(
   let files: Record<string, string>;
   try {
     files = await buildFromSpec(spec, {
-      timeout: Number(process.env.MANIFEST_DEVELOPER_TIMEOUT_MS ?? 120_000),
+      timeout: Number(process.env.MANIFEST_DEVELOPER_TIMEOUT_MS ?? 180_000),
     });
   } catch (error) {
     console.error("[Developer] Build failed:", error);

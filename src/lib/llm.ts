@@ -327,6 +327,7 @@ export async function planSpec(prompt: string, context: MemoryContext[] = []): P
 }
 
 export async function buildFromSpec(spec: AppSpec, options: { timeout?: number } = {}): Promise<FileMap> {
+  const requiredPaths = (spec.fileStructure || []).join(", ");
   const systemPrompt = `You are "The Developer", the Engineering Lead for Sovereign Forge OS v3.0 (2026). Generate complete, production-ready code based on the app specification.
 
 Rules:
@@ -338,16 +339,22 @@ Rules:
 - Server Actions for all mutations with revalidatePath/revalidateTag.
 - Zod validation on all form inputs and API request bodies.
 - TypeScript strict mode — no 'any', proper generic types.
-- Error boundaries (error.tsx) and loading states (loading.tsx) per route.
+- Keep every file focused and concise so the full JSON fits in one response.
 - data-testid attributes on all interactive elements.
 - Properly typed Supabase client with generated types pattern.
 - Environment variables via process.env with runtime checks.
-- Return ONLY valid JSON: {"files": {"path": "content"}}. No markdown fences.`;
+
+REQUIRED OUTPUT SHAPE:
+- Return ONLY valid JSON: {"files": {"path": "content"}}. No markdown fences, no prose.
+- Use the exact paths from spec.fileStructure, including the "src/" prefix.
+- You MUST include src/app/layout.tsx and src/app/page.tsx with a visible landing page UI.
+- You MUST include at least one React component under src/components/.
+${requiredPaths ? `- Target file paths: ${requiredPaths}` : ""}`;
 
   const specJson = JSON.stringify(spec, null, 2);
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt },
-    { role: "user", content: `App Specification:\n${specJson}\n\nGenerate all files:` },
+    { role: "user", content: `App Specification:\n${specJson}\n\nGenerate the complete file set now as JSON:` },
   ];
 
   const MAX_BUILD_RETRIES = 1;
@@ -366,7 +373,7 @@ Rules:
       for await (const chunk of streamLLM(messages, {
         model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
         temperature: attempt === 1 ? 0.7 : 0.5,
-        maxTokens: 8192,
+        maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
       })) {
         content += chunk;
