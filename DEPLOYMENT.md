@@ -1,148 +1,109 @@
-# Production Environment Variables
+# Deployment Guide — Render + Render Sandbox + Ollama Cloud
 
-Configure these environment variables for production deployment on Vercel.
+This app runs on Render. Supabase is the database and auth provider.
+Render Sandbox (public beta) verifies code and runs previews.
+Ollama Cloud is the AI provider for the pipeline and workflow.
 
-## Required for All Phases
+## 1. Environment Variables (Render Dashboard)
 
-### Core Infrastructure
+Set these on the `sovereign-forge` web service:
+
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase admin key (server only) |
+| `NEXT_PUBLIC_SITE_URL` | Public app URL, e.g. `https://your-app.onrender.com` |
+| `OLLAMA_API_KEY` | Ollama Cloud API key |
+| `OLLAMA_BASE_URL` | Default `https://ollama.com/v1` |
+| `OLLAMA_MODEL` | Optional planning/default model override |
+| `OLLAMA_CODE_MODEL` | Optional codegen model override |
+| `OLLAMA_REASONING_MODEL` | Optional polish/analyze model override |
+| `RENDER_API_KEY` | Render API key (deploy + sandbox) |
+| `RENDER_WORKSPACE_ID` | Render workspace/owner ID (optional) |
+| `RENDER_REGION` | Default `oregon` |
+| `RENDER_PLAN` | Service plan, default `free` |
+| `RENDER_SANDBOX_PLAN` | Sandbox compute plan, default `1c-2g` |
+| `RENDER_SANDBOX_TIMEOUT_SECONDS` | Sandbox runtime limit, default `3600` |
+| `RENDER_SANDBOX_IDLE_TIMEOUT_SECONDS` | Sandbox idle limit, default `900` |
+| `RENDER_WORKER_URL` | Public URL of the Render worker service |
+| `WORKER_SHARED_SECRET` | Shared secret for app → worker calls |
+| `GITHUB_ACCESS_TOKEN` | GitHub token for export and Render deploy sync |
+| `STRIPE_SECRET_KEY` | Stripe secret key |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `CRON_SECRET` | Bearer secret for `/api/cron/*` routes |
+
+Render sets `RENDER_EXTERNAL_URL`, `RENDER_EXTERNAL_HOSTNAME`, and
+`RENDER_GIT_COMMIT` automatically. Do not set them by hand.
+
+## 2. Deploy with the Blueprint
+
+1. Push this repository to GitHub.
+2. In Render, choose **New → Blueprint** and select the repository.
+3. Render reads `render.yaml` and creates:
+   - `sovereign-forge` (Next.js web app)
+   - `sovereign-forge-worker` (pipeline worker, code in `railway/`)
+4. Fill in the secret environment variables when prompted.
+5. After both services are live, set `RENDER_WORKER_URL` on the web service
+   to the worker URL.
+
+Manual setup works too:
+
+- Web service build: `npm install && npm run build`
+- Web service start: `npm start`
+- Worker root directory: `railway`
+- Worker build: `npm install && npm run build`
+- Worker start: `npm start`
+- Health check path: `/api/health` (app), `/health` (worker)
+
+## 3. Database Migrations
+
+Apply migrations to the target Supabase project:
+
 ```bash
-# Supabase (Database & Auth)
-NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key-here
-
-# App URL
-NEXT_PUBLIC_APP_URL=https://your-app.vercel.app
-NEXT_PUBLIC_SITE_URL=https://your-app.vercel.app
+npx supabase db push
 ```
 
-### LLM/LLM Configuration (Required for Phases 1-6)
-```bash
-# OpenRouter (Primary LLM Provider)
-OPENCODE_GO_API_KEY=sk-or-v1-your-key-here
-OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct:free
+Confirm the correct Supabase project ID first. The app does not write schema
+changes by itself.
 
-# Optional: Additional LLM Providers for Free Rotation
-GITHUB_MODELS_TOKEN=your-gemini-key-here
-OPENCODE_ZEN_API_KEY=your-groq-key-here
-DEEPSEEK_API_KEY=your-deepseek-key-here
-CEREBRAS_API_KEY=your-cerebras-key-here
+## 4. Pipeline Worker
 
-# OpenAI (for embeddings, optional)
-HUGGINGFACE_API_KEY=sk-proj-your-key-here
+The worker in `railway/` is unchanged in structure but is now deployed on
+Render. It uses Ollama Cloud for all model calls:
+
+```env
+OLLAMA_API_KEY=...
+OLLAMA_BASE_URL=https://ollama.com/v1
+WORKER_SHARED_SECRET=...
+SUPABASE_URL=...
+SUPABASE_SERVICE_ROLE_KEY=...
 ```
 
-## Phase-Specific Requirements
+## 5. Render Sandbox
 
-### Phase 4: Deployment & GitHub Export
-```bash
-# Vercel Deployment
-VERCEL_TOKEN=vcp_your-vercel-token-here
-VERCEL_PROJECT_ID=prj_your-project-id-here
-VERCEL_ORGANIZATION_ID=team_your-org-id-here
+- `POST /api/sandbox` builds uploaded files in a temporary Render Sandbox.
+- `POST /api/sandbox/create` creates a preview sandbox on port 3000 and
+  returns its public URL, then saves a deployment record.
+- Sandboxes are terminated after verification. Preview sandboxes expire
+  after `RENDER_SANDBOX_TIMEOUT_SECONDS`.
+- If `RENDER_API_KEY` is missing, verification falls back to local
+  structural checks.
 
-# GitHub Export
-GITHUB_TOKEN=ghp_your-github-token-here
-```
+## 6. Render Deployments
 
-### Phase 6: AI Company Builder & Billing
-```bash
-# Stripe Payments
-STRIPE_SECRET_KEY=sk_test_your-stripe-key-here
-NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_your-stripe-key-here
-STRIPE_WEBHOOK_SECRET=whsec_your-webhook-secret-here
-STRIPE_PRICE_ID=price_your-price-id-here
+`POST /api/deploy` with `{ projectId }`:
 
-# App Configuration
-NEXT_PUBLIC_MAX_FREE_PROJECTS=3
-NEXT_PUBLIC_MAX_FREE_TOKENS=100000
-```
+1. Syncs the project files to a GitHub repository (creating it if needed).
+2. Reuses or creates a Render web service named after the project.
+3. Triggers a Render deploy and saves the deployment record.
+4. `GET /api/deploy?deploymentId=<serviceId>:<deployId>` returns status.
 
-### Phase 8: AI Development OS
-```bash
-# E2B Sandbox (Code Execution)
-E2B_API_KEY=e2b_sk_your-e2b-key-here
-```
-
-### Phase 10-18: Advanced Features
-```bash
-# Cron Jobs
-CRON_SECRET=your-cron-secret-here
-
-# Slack (Optional)
-SLACK_TOKEN=your-slack-bot-token-here
-```
-
-## Environment Setup Steps
-
-### 1. Supabase Setup
-1. Create a new project at https://supabase.com
-2. Go to Settings → API to get URL and keys
-3. Run the SQL schema from `supabase/schema.sql`
-4. Enable Row Level Security (already in schema)
-
-### 2. OpenRouter Setup
-1. Create account at https://openrouter.ai
-2. Get API key from dashboard
-3. Configure default model (use free tier for testing)
-
-### 3. Vercel Deployment Setup
-1. Create account at https://vercel.com
-2. Create a new project
-3. Get token from Account Settings → Tokens
-4. Copy Project ID from project settings
-
-### 4. GitHub Setup
-1. Generate Personal Access Token at GitHub Settings
-2. Grant `repo` and `workflow` permissions
-
-### 5. Stripe Setup
-1. Create account at https://stripe.com
-2. Get publishable and secret keys
-3. Set up webhooks for payment events
-
-### 6. E2B Setup (Optional)
-1. Create account at https://e2b.dev
-2. Get API key for code execution sandbox
-
-## Production Deployment
-
-### Deploy to Vercel
-```bash
-# Install Vercel CLI
-npm i -g vercel
-
-# Login
-vercel login
-
-# Deploy
-vercel --prod
-```
-
-### Environment Variables in Vercel
-1. Go to your project settings
-2. Navigate to Environment Variables
-3. Add all variables listed above
-4. Redeploy after adding variables
-
-## Minimum Working Configuration
-
-For core functionality (Phases 1-3), only these are required:
-- `NEXT_PUBLIC_SUPABASE_URL`
-- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-- `OPENCODE_GO_API_KEY`
-
-All other environment variables are optional and enable specific features.
+`GITHUB_ACCESS_TOKEN` is required so Render can pull the generated code.
 
 ## Security Notes
 
-- Never commit `.env` files to version control
-- Use Vercel environment variables for production secrets
-- Rotate API keys regularly
-- Use separate keys for development and production
-- Enable IP restrictions where possible
-
-### Railway Pipeline Worker (required on Vercel)
-# RAILWAY_BACKEND_URL=https://build-money-system-production.up.railway.app
-# RAILWAY_INTERNAL_SECRET=<same value as WORKER_SHARED_SECRET on Railway>
-# Note: both must be set on Vercel for pipeline/start to work
+- Never commit `.env` files.
+- Store production secrets in Render environment variables.
+- Rotate API keys regularly.
+- Use different keys for development and production.

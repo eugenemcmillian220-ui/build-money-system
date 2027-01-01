@@ -140,7 +140,7 @@ Create 3 tiers (Free/Starter/Pro or similar). Price the Pro tier between $29-99/
           price: 29,
           billingCycle: "monthly",
           target: "Professional developers and small teams",
-          features: ["Unlimited generations", "Multi-file apps", "Vercel deploy", "Priority support"],
+          features: ["Unlimited generations", "Multi-file apps", "Render deploy", "Priority support"],
           cta: "Start Pro Trial",
           highlighted: true,
         },

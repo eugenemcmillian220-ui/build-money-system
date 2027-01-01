@@ -1,121 +1,85 @@
-import { GO_ANTHROPIC_MODELS, PROVIDERS } from './providers.js';
+import { PROVIDERS } from './providers.js';
 import { withRetry } from './retry.js';
 
 type Input = { systemPrompt: string; userPrompt: string; model?: string; stage?: string }
 const MAX_TOKENS = 4096;
 
-// ── Verified live models per provider — May 2026 ──────────────
-const GITHUB_MODELS = [
-  "gpt-4o",                        // Best quality
-  "gpt-4o-mini",                   // Fast + cheap  
-  "Meta-Llama-3.1-405B-Instruct",  // Largest open model
-  "Llama-3.3-70B-Instruct",        // Best quality/speed
-  "Meta-Llama-3.1-8B-Instruct",    // Ultra fast
-  "Phi-4",                         // Strong reasoning
-  "DeepSeek-R1",                   // Reasoning model
-  "DeepSeek-V3-0324",              // Latest DeepSeek
-  "Cohere-command-a",
+// ── Ollama Cloud models (verified live against https://ollama.com/v1/models) ──
+const OLLAMA_MODELS = [
+  "deepseek-v4.1-flash",
+  "kimi-k2.7-code",
+  "kimi-k3.1-pro",
+  "glm-5.3-flash",
+  "gpt-oss:20b",
+  "mistral-large-4",
 ];
 
-const ZEN_GO_MODELS = [
-  "qwen3.5-plus",
-  "qwen3.6-plus",
-  "deepseek-v4-pro",
-  "kimi-k2.5",
-  "kimi-k2.6",
-  "glm-5",
-  "glm-5.1",
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "hy3-preview",
-];
-
-const ZEN_FREE_MODELS = [
-  "gpt-5-nano",
-  "big-pickle",
-  "hy3-preview-free",
-  "ling-2.6-flash-free",
-];
+const PLAN_MODEL = "deepseek-v4.1-flash";
+const CODE_MODEL = "kimi-k2.7-code";
+const REASONING_MODEL = "kimi-k3.1-pro";
 
 // Stage → preferred model mapping for quality routing
 const STAGE_MODEL_MAP: Record<string, string> = {
-  "spec-analysis":              "gpt-4o",
-  "market-research":            "gpt-4o",
-  "user-persona-definition":    "gpt-4o-mini",
-  "tech-stack-selection":       "Meta-Llama-3.1-405B-Instruct",
-  "database-schema-design":     "DeepSeek-V3-0324",
-  "api-architecture":           "DeepSeek-V3-0324",
-  "auth-flow-design":           "gpt-4o-mini",
-  "pricing-strategy":           "gpt-4o",
-  "stripe-integration-plan":    "gpt-4o-mini",
-  "ui-component-plan":          "Phi-4",
-  "landing-page-copy":          "gpt-4o",
-  "dashboard-layout-design":    "Phi-4",
-  "core-api-implementation":    "DeepSeek-R1",
-  "supabase-rls-policies":      "DeepSeek-V3-0324",
-  "webhook-handler-implementation": "DeepSeek-V3-0324",
-  "ai-feature-design":          "gpt-4o",
-  "prompt-engineering":         "gpt-4o",
-  "test-plan":                  "gpt-4o-mini",
-  "error-handling-strategy":    "Meta-Llama-3.1-405B-Instruct",
-  "environment-config":         "gpt-4o-mini",
-  "deployment-pipeline":        "Phi-4",
-  "readme-generation":          "Llama-3.3-70B-Instruct",
-  "codebase-map":               "DeepSeek-V3-0324",
-  "launch-checklist":           "gpt-4o",
-  "deliverable-compilation":    "gpt-4o",
+  "spec-analysis":                  REASONING_MODEL,
+  "market-research":                REASONING_MODEL,
+  "user-persona-definition":        PLAN_MODEL,
+  "tech-stack-selection":           PLAN_MODEL,
+  "database-schema-design":         CODE_MODEL,
+  "api-architecture":               CODE_MODEL,
+  "auth-flow-design":               CODE_MODEL,
+  "pricing-strategy":               PLAN_MODEL,
+  "stripe-integration-plan":        CODE_MODEL,
+  "ui-component-plan":              CODE_MODEL,
+  "landing-page-copy":              PLAN_MODEL,
+  "dashboard-layout-design":        CODE_MODEL,
+  "core-api-implementation":        CODE_MODEL,
+  "supabase-rls-policies":          CODE_MODEL,
+  "webhook-handler-implementation": CODE_MODEL,
+  "ai-feature-design":              PLAN_MODEL,
+  "prompt-engineering":             PLAN_MODEL,
+  "test-plan":                      PLAN_MODEL,
+  "error-handling-strategy":        REASONING_MODEL,
+  "environment-config":             CODE_MODEL,
+  "deployment-pipeline":            CODE_MODEL,
+  "readme-generation":              PLAN_MODEL,
+  "codebase-map":                   PLAN_MODEL,
+  "launch-checklist":               PLAN_MODEL,
+  "deliverable-compilation":        REASONING_MODEL,
 };
 
-// ── Provider chain ────────────────────────────────────────────
-type Provider = 'opencodeGo' | 'opencodeZen' | 'github' | 'huggingface';
-const CHAIN: Provider[] = ['github', 'opencodeGo', 'opencodeZen', 'huggingface'];
+type Provider = 'ollama';
+const CHAIN: Provider[] = ['ollama'];
 
 function getKeyEnv(provider: Provider): string {
   switch (provider) {
-    case 'opencodeGo':  return 'OPENCODE_GO_API_KEY';
-    case 'opencodeZen': return 'OPENCODE_ZEN_API_KEY';
-    case 'github':      return 'GITHUB_TOKEN';
-    case 'huggingface': return 'HF_TOKEN';
+    case 'ollama': return 'OLLAMA_API_KEY';
   }
 }
 
-function getDefaultModel(provider: Provider, stage?: string): string {
-  // Use stage-specific model if available (only for github provider)
-  if (provider === 'github' && stage && STAGE_MODEL_MAP[stage]) {
-    return process.env.GITHUB_MODEL_OVERRIDE ?? STAGE_MODEL_MAP[stage];
+function getDefaultModel(input: Input): string {
+  if (input.stage && STAGE_MODEL_MAP[input.stage]) {
+    return process.env.OLLAMA_MODEL ?? STAGE_MODEL_MAP[input.stage];
   }
-  switch (provider) {
-    case 'opencodeGo':  return process.env.OPENCODE_GO_MODEL  ?? 'qwen3.5-plus';
-    case 'opencodeZen': return process.env.OPENCODE_ZEN_MODEL ?? 'gpt-5-nano';
-    case 'github':      return process.env.GITHUB_MODEL       ?? 'gpt-4o-mini';
-    case 'huggingface': return 'meta-llama/Llama-3.3-70B-Instruct';
-  }
+  return process.env.OLLAMA_MODEL ?? PLAN_MODEL;
 }
 
 async function callProvider(provider: Provider, input: Input, modelOverride?: string): Promise<string> {
   const keyEnv = getKeyEnv(provider);
-  const key = process.env[keyEnv];
+  const key = process.env[keyEnv] || process.env.OLLAMA_CLOUD_API_KEY;
   if (!key) throw new Error(keyEnv + ' not configured');
 
-  const model = modelOverride ?? input.model ?? getDefaultModel(provider, input.stage);
-  const baseUrl = PROVIDERS[provider].baseUrl;
-  const anthropic = provider === 'opencodeGo' && GO_ANTHROPIC_MODELS.has(model);
-  const url = anthropic ? baseUrl + '/messages' : baseUrl + '/chat/completions';
+  const model = modelOverride ?? input.model ?? getDefaultModel(input);
+  const baseUrl = (process.env.OLLAMA_BASE_URL ?? PROVIDERS[provider].baseUrl).replace(/\/+$/, '');
+  const url = baseUrl + '/chat/completions';
 
-  const body = anthropic
-    ? {
-        model,
-        max_tokens: MAX_TOKENS,
-        messages: [{ role: 'user', content: input.systemPrompt + '\n\n' + input.userPrompt }],
-      }
-    : {
-        model,
-        messages: [
-          { role: 'system', content: input.systemPrompt },
-          { role: 'user', content: input.userPrompt },
-        ],
-        max_tokens: MAX_TOKENS,
-      };
+  const body = {
+    model,
+    messages: [
+      { role: 'system', content: input.systemPrompt },
+      { role: 'user', content: input.userPrompt },
+    ],
+    max_tokens: MAX_TOKENS,
+  };
 
   const res = await fetch(url, {
     method: 'POST',
@@ -129,9 +93,7 @@ async function callProvider(provider: Provider, input: Input, modelOverride?: st
   }
 
   const data = await res.json() as Record<string, unknown>;
-  const text = anthropic
-    ? ((data.content as Array<{ text?: string }>)?.[0]?.text ?? '')
-    : ((data.choices as Array<{ message?: { content?: string } }>)?.[0]?.message?.content ?? '');
+  const text = ((data.choices as Array<{ message?: { content?: string } }>)?.[0]?.message?.content ?? '');
 
   if (!text || text.trim().length === 0) {
     throw new Error(provider + '/' + model + ' returned empty response');
@@ -139,25 +101,12 @@ async function callProvider(provider: Provider, input: Input, modelOverride?: st
   return text;
 }
 
-// Try multiple models within a provider before giving up
 async function tryProviderWithFallbacks(provider: Provider, input: Input): Promise<string> {
-  const key = process.env[getKeyEnv(provider)];
+  const key = process.env[getKeyEnv(provider)] || process.env.OLLAMA_CLOUD_API_KEY;
   if (!key) throw new Error(getKeyEnv(provider) + ' not configured');
 
-  // Build model list: preferred first, then fallbacks
-  let models: string[];
-  if (provider === 'github') {
-    const preferred = input.stage && STAGE_MODEL_MAP[input.stage]
-      ? STAGE_MODEL_MAP[input.stage]
-      : 'gpt-4o-mini';
-    models = [preferred, ...GITHUB_MODELS.filter(m => m !== preferred)];
-  } else if (provider === 'opencodeGo') {
-    models = [getDefaultModel(provider, input.stage), ...ZEN_GO_MODELS];
-  } else if (provider === 'opencodeZen') {
-    models = ZEN_FREE_MODELS;
-  } else {
-    models = ['meta-llama/Llama-3.3-70B-Instruct'];
-  }
+  const preferred = input.model ?? getDefaultModel(input);
+  const models = [preferred, ...OLLAMA_MODELS.filter(m => m && m !== preferred)];
 
   let lastErr: unknown;
   for (const model of models.slice(0, 3)) { // Try up to 3 models per provider
@@ -185,4 +134,4 @@ export async function callLLM(input: Input): Promise<string> {
 }
 
 // Export model lists for diagnostics
-export { GITHUB_MODELS, ZEN_GO_MODELS, ZEN_FREE_MODELS, STAGE_MODEL_MAP };
+export { OLLAMA_MODELS, STAGE_MODEL_MAP };

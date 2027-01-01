@@ -1,8 +1,7 @@
 export const dynamic = "force-dynamic";
 import { NextRequest } from "next/server";
 import { ok, fail } from "@/lib/api/response";
-import { listProjectsDB, saveProjectDB, isDatabaseAvailable } from "@/lib/supabase/db";
-import { getAllProjects, saveProject } from "@/lib/memory";
+import { listProjects, saveProjectRecord } from "@/lib/project-store";
 import { Project } from "@/lib/types";
 import crypto from "crypto";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
@@ -14,12 +13,7 @@ export async function GET(): Promise<Response> {
   if (isAuthError(authResult)) return authResult;
 
   try {
-    let projects: Project[];
-    if (isDatabaseAvailable()) {
-      projects = await listProjectsDB();
-    } else {
-      projects = getAllProjects();
-    }
+    const projects = await listProjects(authResult.user.id);
     return ok({ projects });
   } catch (error) {
     console.error("Failed to list projects:", error);
@@ -47,13 +41,10 @@ export async function POST(request: NextRequest): Promise<Response> {
       schema,
       integrations,
       createdAt: new Date().toISOString(),
+      userId: authResult.user.id,
     };
 
-    if (isDatabaseAvailable()) {
-      await saveProjectDB(project);
-    } else {
-      saveProject(project);
-    }
+    await saveProjectRecord(project);
     return ok({ project }, 201);
   } catch (error) {
     console.error("Failed to create project:", error);

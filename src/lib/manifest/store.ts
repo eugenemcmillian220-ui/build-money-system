@@ -171,6 +171,7 @@ export async function failManifestation(id: string, message: string): Promise<vo
         files: (state.files as Record<string, string>) || {},
         description: row.prompt,
         prompt: row.prompt,
+        userId: row.user_id ?? undefined,
         orgId: row.org_id ?? undefined,
         createdAt: new Date().toISOString(),
         manifest: {

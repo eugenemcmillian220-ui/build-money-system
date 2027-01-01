@@ -16,7 +16,7 @@ const SECURITY_HEADERS: Record<string, string> = {
     "style-src 'self' 'unsafe-inline'; " +
     "img-src 'self' data: blob: https:; " +
     "font-src 'self' data:; " +
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.sentry.io https://api.stripe.com https://app.posthog.com https://*.up.railway.app https://*.vercel.app; " +
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.sentry.io https://api.stripe.com https://app.posthog.com https://*.onrender.com https://*.up.railway.app; " +
     "frame-src 'self' https://js.stripe.com; " +
     "object-src 'none'; " +
     "base-uri 'self';",
@@ -30,8 +30,7 @@ function applySecurityHeaders(response: NextResponse): void {
 
 /**
  * Origins allowed for CSRF validation on mutation requests.
- * FIX: Normalise VERCEL_URL — it may or may not include the https:// prefix.
- * Always strip any existing scheme before adding ours to prevent double-https.
+ * Supports Render's public URLs (RENDER_EXTERNAL_URL / RENDER_EXTERNAL_HOSTNAME).
  */
 function getAllowedOrigins(): string[] {
   const origins: string[] = [];
@@ -42,15 +41,14 @@ function getAllowedOrigins(): string[] {
     } catch {}
   }
 
-  // FIX: VERCEL_URL is a bare hostname (e.g. "my-app.vercel.app"), not a full URL.
-  // Strip any accidental scheme prefix before constructing the origin.
-  if (process.env.VERCEL_URL) {
-    const bare = process.env.VERCEL_URL.replace(/^https?:\/\//, "");
-    origins.push(`https://${bare}`);
+  if (process.env.RENDER_EXTERNAL_URL) {
+    try {
+      origins.push(new URL(process.env.RENDER_EXTERNAL_URL).origin);
+    } catch {}
   }
 
-  if (process.env.VERCEL_BRANCH_URL) {
-    const bare = process.env.VERCEL_BRANCH_URL.replace(/^https?:\/\//, "");
+  if (process.env.RENDER_EXTERNAL_HOSTNAME) {
+    const bare = process.env.RENDER_EXTERNAL_HOSTNAME.replace(/^https?:\/\//, "");
     origins.push(`https://${bare}`);
   }
 
@@ -69,9 +67,9 @@ function validateCsrf(request: NextRequest): NextResponse | null {
   // Skip CSRF for routes authenticated via other means
   const { pathname } = request.nextUrl;
   if (
-    pathname.startsWith("/api/webhooks/") ||
-    pathname.startsWith("/api/billing/webhook") ||
-    pathname.startsWith("/api/manifest/worker")
+    matchesPathPrefix(pathname, "/api/webhooks") ||
+    matchesPathPrefix(pathname, "/api/billing/webhook") ||
+    matchesPathPrefix(pathname, "/api/manifest/worker")
   ) {
     return null;
   }
@@ -80,23 +78,60 @@ function validateCsrf(request: NextRequest): NextResponse | null {
   const referer = request.headers.get("referer");
   const allowedOrigins = getAllowedOrigins();
 
-  const sourceOrigin = origin ?? (referer ? new URL(referer).origin : null);
+  let refererOrigin: string | null = null;
+  if (referer) {
+    try {
+      refererOrigin = new URL(referer).origin;
+    } catch {
+      refererOrigin = null;
+    }
+  }
+  const sourceOrigin = origin ?? refererOrigin;
 
   if (!sourceOrigin || !allowedOrigins.includes(sourceOrigin)) {
     console.warn("[middleware] CSRF blocked — origin:", sourceOrigin, "allowed:", allowedOrigins);
-    return NextResponse.json({ error: "CSRF validation failed" }, { status: 403 });
+    const response = NextResponse.json({ error: "CSRF validation failed" }, { status: 403 });
+    applySecurityHeaders(response);
+    return response;
   }
 
   return null;
 }
 
-const PUBLIC_PATHS = ["/login", "/signup", "/auth/callback", "/auth/confirm", "/api/webhooks", "/api/billing/webhook"];
+// Public pages. Match exactly so lookalike paths such as /login-anything stay protected.
+const PUBLIC_PAGES = new Set([
+  "/",
+  "/login",
+  "/signup",
+  "/pricing",
+  "/auth/callback",
+]);
 const STATIC_PREFIXES = ["/_next/", "/favicon", "/robots.txt", "/sitemap"];
+const PUBLIC_DOCS_PREFIX = "/docs/";
+
+// API routes that verify their own credentials, or safe public operational
+// endpoints. They must bypass the user-session redirect so they can return
+// their own 401/400 responses instead of a 307 redirect to /login.
+// Cron routes check Authorization: Bearer <CRON_SECRET> and fail closed.
+const SELF_AUTHENTICATED_API_PATHS = [
+  "/api/cron",
+  "/api/manifest/worker",
+  "/api/webhooks",
+  "/api/billing/webhook",
+  "/api/health",
+  "/api/v1/health",
+];
+
+function matchesPathPrefix(pathname: string, prefix: string): boolean {
+  const base = prefix.replace(/\/+$/, "");
+  return pathname === base || pathname.startsWith(`${base}/`);
+}
 
 function isPublicPath(pathname: string): boolean {
   return (
-    PUBLIC_PATHS.some((p) => pathname.startsWith(p)) ||
-    STATIC_PREFIXES.some((p) => pathname.startsWith(p))
+    PUBLIC_PAGES.has(pathname) ||
+    pathname.startsWith(PUBLIC_DOCS_PREFIX) ||
+    SELF_AUTHENTICATED_API_PATHS.some((p) => matchesPathPrefix(pathname, p))
   );
 }
 

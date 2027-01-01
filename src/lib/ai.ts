@@ -1,134 +1,52 @@
 import { ChatMessage } from "./types";
 import { logger } from "./logger";
 import { keyManager, ProviderName } from "./key-manager";
-import {
-  ZEN_GO_OPENAI_MODELS,
-  ZEN_GO_ANTHROPIC_MODELS,
-  ZEN_GO_ALL_MODELS,
-  ZEN_FREE_MODELS as ZEN_FREE_MODELS_NEW,
-  GITHUB_MODELS as GITHUB_MODELS_NEW,
-  HF_MODELS as HF_MODELS_NEW,
-  STAGE_MODEL_MAP,
-  extractResponseContent,
-} from "./providers";
+import { STAGE_MODEL_MAP, FALLBACK_MODELS, extractResponseContent, getOllamaBaseUrl } from "./providers";
 
 // ---------------------------------------------------------------------------
-// Model catalogues per provider (OpenCode Zen + GitHub + Hugging Face ONLY)
+// Ollama Cloud — single AI provider (OpenAI-compatible API)
 // ---------------------------------------------------------------------------
 
-export { ZEN_FREE_MODELS_NEW as ZEN_FREE_MODELS_V2 };
-export { ZEN_GO_OPENAI_MODELS, ZEN_GO_ANTHROPIC_MODELS, ZEN_GO_ALL_MODELS };
 export { STAGE_MODEL_MAP };
+export { FALLBACK_MODELS as OLLAMA_MODELS };
 
-// Legacy model lists — kept for backward compatibility with llm-router imports
-export const ZEN_FREE_MODELS = [...ZEN_FREE_MODELS_NEW];
+const PLANNING_MODEL = "deepseek-v4.1-flash";
+const CODE_MODEL = "kimi-k2.7-code";
+const REASONING_MODEL = "kimi-k3.1-pro";
 
-export const ZEN_GO_MODELS = [...ZEN_GO_ALL_MODELS];
-
-/** @deprecated Alias kept for backward compatibility */
-export const ZEN_PAID_MODELS = ZEN_GO_MODELS;
-
-export const STAGE_PREFERRED_MODELS: Record<string, string> = {
-  // Planning — fast models
-  "plan-outline":         "qwen3.5-plus",
-  "plan-details":         "qwen3.5-plus",
-  "detailing-components": "qwen3.5-plus",
-  "planSpecDetails":      "qwen3.5-plus",
-  "outline":              "qwen3.5-plus",
-  "quick":                "qwen3.5-plus",
-  // Codegen — best code model
-  "codegen":              "deepseek-v4-pro",
-  // Analysis / polish agents — use kimi for long context
-  "polish":               "kimi-k2.5",
-  "analyze":              "kimi-k2.5",
-  // Default
-  "default":              "qwen3.5-plus",
-};
-
-export const GITHUB_FREE_MODELS = [
-  // Verified live — May 2026
-  "gpt-4o",                        // Best quality
-  "gpt-4o-mini",                   // Fast + cheap
-  "Meta-Llama-3.1-405B-Instruct",  // Largest open model
-  "Llama-3.3-70B-Instruct",        // Best quality/speed tradeoff
-  "Meta-Llama-3.1-8B-Instruct",    // Ultra fast
-  "Phi-4",                         // Strong reasoning
-  "Phi-4-multimodal-instruct",
-  "DeepSeek-R1",                   // Reasoning model
-  "DeepSeek-V3-0324",              // Latest DeepSeek
-  "Cohere-command-a",
-  // Legacy aliases kept for compat
-  ...GITHUB_MODELS_NEW,
-];
-
-export const HF_FREE_MODELS = [
-  // Note: HF free tier credits may be depleted — used as last resort only
-  ...HF_MODELS_NEW,
-  "deepseek-ai/DeepSeek-V3-0324",
-  "meta-llama/Llama-3.3-70B-Instruct",
-  "Qwen/Qwen2.5-72B-Instruct",
-  "mistralai/Mistral-7B-Instruct-v0.3",
-];
-
-export const ALL_FREE_MODELS: Record<ProviderName, string[]> = {
-  "opencode-zen": [...ZEN_FREE_MODELS],
-  "opencode-go": [...ZEN_GO_OPENAI_MODELS],
-  "github-models": GITHUB_FREE_MODELS,
-  "huggingface": HF_FREE_MODELS,
-};
-
-// ---------------------------------------------------------------------------
-// Provider endpoint config
-// ---------------------------------------------------------------------------
-
-interface ProviderConfig {
-  getUrl: (model?: string) => string;
-  getHeaders: (apiKey: string) => Record<string, string>;
-  transformBody?: (body: Record<string, unknown>, model: string) => Record<string, unknown>;
-  extractContent?: (data: Record<string, unknown>) => string | null;
-  supportsStream: boolean;
-
+function planningModel(): string {
+  return process.env.OLLAMA_MODEL || process.env.OLLAMA_PLAN_MODEL || PLANNING_MODEL;
 }
 
-const PROVIDER_CONFIGS: Record<ProviderName, ProviderConfig> = {
-  "opencode-zen": {
-    getUrl: () =>
-      process.env.OPENCODE_ZEN_API_URL || "https://opencode.ai/zen/v1/chat/completions",
-    getHeaders: (apiKey) => ({
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    }),
-    supportsStream: true,
-  },
-  "opencode-go": {
-    getUrl: () => "https://opencode.ai/zen/go/v1/chat/completions",
-    getHeaders: (apiKey) => ({
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    }),
-    extractContent: (data) => extractResponseContent(data, "openai"),
-    supportsStream: true,
-  },
-  "github-models": {
-    getUrl: () =>
-      process.env.GITHUB_MODELS_API_URL || "https://models.github.ai/inference/chat/completions",
-    getHeaders: (apiKey) => ({
-      "Content-Type": "application/json",
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${apiKey}`,
-    }),
-    supportsStream: true,
-  },
-  "huggingface": {
-    getUrl: () =>
-      process.env.HF_API_URL || "https://router.huggingface.co/v1/chat/completions",
-    getHeaders: (apiKey) => ({
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    }),
-    supportsStream: true,
-  },
-};
+function codeModel(): string {
+  return process.env.OLLAMA_CODE_MODEL || CODE_MODEL;
+}
+
+function reasoningModel(): string {
+  return process.env.OLLAMA_REASONING_MODEL || process.env.OLLAMA_ANALYZE_MODEL || REASONING_MODEL;
+}
+
+export function getStagePreferredModels(): Record<string, string> {
+  const plan = planningModel();
+  return {
+    // Planning — fast models
+    "plan-outline": plan,
+    "plan-details": plan,
+    "detailing-components": plan,
+    "planSpecDetails": plan,
+    outline: plan,
+    quick: plan,
+    // Codegen — best code model
+    codegen: codeModel(),
+    // Analysis / polish agents — long context reasoning model
+    polish: reasoningModel(),
+    analyze: reasoningModel(),
+    // Default
+    default: plan,
+  };
+}
+
+export const STAGE_PREFERRED_MODELS: Record<string, string> = getStagePreferredModels();
 
 // ---------------------------------------------------------------------------
 // Types
@@ -156,28 +74,23 @@ export interface AIResult {
   timedOut?: boolean;
 }
 
-const MODEL_COSTS: Record<string, number> = {
-  // ZEN free tier
-  "big-pickle": 0, "minimax-m2.5-free": 0, "gpt-5-nano": 0,
-  "nemotron-3-super-free": 0, "hy3-preview-free": 0,
-  "ling-2.6-flash-free": 0, "trinity-large-preview-free": 0,
-  // ZEN Go tier — openai-compatible
-  "glm-5": 0.0000022, "glm-5.1": 0.0000022,
-  "kimi-k2.5": 0.00003, "kimi-k2.6": 0.00003,
-  "deepseek-v4-pro": 0.000003, "qwen3.5-plus": 0.0000003,
-  "mimo-v2.5": 0.0000015, "mimo-v2.5-pro": 0.000003,
-  "qwen3.6-plus": 0.0000015,
-  "hy3-preview": 0.0000015,
-  // ZEN Go tier — anthropic-compatible (MiniMax)
-  "minimax-m2.5": 0.0000012, "minimax-m2.7": 0.0000015,
-};
+// Ollama Cloud usage is billed by the provider subscription; per-token cost is 0 here.
+const MODEL_COSTS: Record<string, number> = {};
+
+function getChatUrl(): string {
+  return `${getOllamaBaseUrl()}/chat/completions`;
+}
 
 function getEmbedUrl(): string {
-  return process.env.OPENCODE_ZEN_EMBED_URL || "https://opencode.ai/zen/v1/embeddings";
+  return `${getOllamaBaseUrl()}/embeddings`;
+}
+
+function getEmbedModel(): string | null {
+  return process.env.OLLAMA_EMBED_MODEL?.trim() || null;
 }
 
 // ---------------------------------------------------------------------------
-// Smart provider rotation
+// Provider stats
 // ---------------------------------------------------------------------------
 
 interface ProviderPerf {
@@ -210,66 +123,56 @@ function recordFailure(provider: ProviderName): void {
   s.lastFailAt = Date.now();
 }
 
-function buildProviderOrder(preferred?: ProviderName): Array<{ provider: ProviderName; models: string[] }> {
-  const ALL_PROVIDERS: ProviderName[] = ["opencode-go", "opencode-zen", "github-models", "huggingface"];
-  const configured = ALL_PROVIDERS.filter((p) => keyManager.isConfigured(p));
-  if (configured.length === 0) {
-    throw new Error(
-      "No AI providers configured. Set at least one of: OPENCODE_ZEN_API_KEY, GITHUB_TOKEN, or HF_TOKEN"
-    );
-  }
+/**
+ * Build the model attempt list. The requested model comes first, then the
+ * remaining Ollama Cloud fallbacks (deduplicated).
+ */
+function buildModelsToTry(requested?: string): string[] {
+  const fallback = process.env.OLLAMA_MODEL
+    ? [process.env.OLLAMA_MODEL, ...FALLBACK_MODELS]
+    : [...FALLBACK_MODELS];
+  const models = requested && requested !== "default" ? [requested, ...fallback] : fallback;
+  return models.filter((m, i, a) => m && a.indexOf(m) === i);
+}
 
-  // Preferred order: OpenCode Go (fastest) → Zen → GitHub Models → HF
-  const DEFAULT_PRIORITY: ProviderName[] = ["opencode-go", "opencode-zen", "github-models", "huggingface"];
-
-  const scored = configured.map((p) => {
-    const s = getStats(p);
-    const avgLatency = s.successCount > 0 ? s.totalLatencyMs / s.successCount : 5000;
-    const failPenalty = s.lastFailAt > Date.now() - 120_000 ? 10000 : 0;
-    const preferBonus = p === preferred ? -50000 : 0;
-    const defaultOrder = DEFAULT_PRIORITY.indexOf(p);
-    const orderBonus = defaultOrder >= 0 ? defaultOrder * 100 : 1000; // lower index = faster by default
-    return { provider: p, score: avgLatency + failPenalty + preferBonus + orderBonus };
-  });
-
-  scored.sort((a, b) => a.score - b.score);
-
-  return scored.map(({ provider }) => ({
-    provider,
-    models: ALL_FREE_MODELS[provider] ?? [],
+function normalizeMessages(messages: ChatMessage[]): Array<{ role: string; content: string }> {
+  return messages.map((m) => ({
+    role: m.role,
+    content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
   }));
 }
 
 // ---------------------------------------------------------------------------
-// Core AI call with smart multi-provider failover
+// Core AI call
 // ---------------------------------------------------------------------------
 
-async function callProvider(
-  provider: ProviderName,
+async function callOllama(
   model: string,
   messages: ChatMessage[],
   temperature: number,
   maxTokens: number,
   timeoutMs: number,
 ): Promise<AIResult> {
+  const provider: ProviderName = "ollama";
   const apiKey = keyManager.getKey(provider);
-  if (!apiKey) throw new Error(`No API key for provider ${provider}`);
+  if (!apiKey) {
+    throw new Error("No AI provider configured. Set OLLAMA_API_KEY (Ollama Cloud).");
+  }
 
-  const cfg = PROVIDER_CONFIGS[provider];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = Date.now();
 
   try {
-    const response = await fetch(cfg.getUrl(model), {
+    const response = await fetch(getChatUrl(), {
       method: "POST",
-      headers: cfg.getHeaders(apiKey),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
       body: JSON.stringify({
         model,
-        messages: messages.map((m) => ({
-          role: m.role,
-          content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-        })),
+        messages: normalizeMessages(messages),
         temperature,
         max_tokens: maxTokens,
       }),
@@ -279,23 +182,27 @@ async function callProvider(
     clearTimeout(timer);
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = await response.text().catch(() => "");
       if (response.status === 429) {
         keyManager.reportError(provider, apiKey);
       }
-      throw new Error(`${provider} API error (${response.status}): ${errorText}`);
+      throw new Error(`ollama API error (${response.status}): ${errorText.slice(0, 500)}`);
     }
 
     keyManager.reportSuccess(provider, apiKey);
-    const data = await response.json();
-    const content = cfg.extractContent ? cfg.extractContent(data) : data.choices?.[0]?.message?.content;
+    const data = (await response.json()) as Record<string, unknown>;
+    const content = extractResponseContent(data, "openai");
 
-    if (!content) throw new Error(`Empty response from ${provider} model ${model}`);
+    if (!content) throw new Error(`Empty response from ollama model ${model}`);
 
     const latency = Date.now() - start;
     recordSuccess(provider, latency);
 
-    const usage = data.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const usage = (data.usage as Record<string, number> | undefined) || {
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      total_tokens: 0,
+    };
     const promptTokens = usage.prompt_tokens || 0;
     const completionTokens = usage.completion_tokens || 0;
     const totalTokens = usage.total_tokens || promptTokens + completionTokens;
@@ -312,7 +219,7 @@ async function callProvider(
     clearTimeout(timer);
     recordFailure(provider);
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`${provider} model ${model} timed out after ${timeoutMs}ms`);
+      throw new Error(`ollama model ${model} timed out after ${timeoutMs}ms`);
     }
     throw error;
   }
@@ -323,55 +230,44 @@ export async function aiComplete(options: AIOptions): Promise<AIResult> {
   const maxTokens = options.maxTokens ?? 4096;
   const timeoutMs = options.timeout ?? 25_000;
 
-  const order = buildProviderOrder(options.provider);
+  if (!keyManager.isConfigured("ollama")) {
+    throw new Error(
+      "No AI providers configured. Set OLLAMA_API_KEY (Ollama Cloud) in your environment."
+    );
+  }
+
+  const modelsToTry = buildModelsToTry(options.model);
 
   let lastError: Error | null = null;
   let totalAttempts = 0;
-  const MAX_TOTAL_ATTEMPTS = 6;
-  // Hard budget so retries can't exceed the Vercel Hobby 60s function limit.
-  // Leave 10s headroom for stage bookkeeping / DB writes.
+  const MAX_TOTAL_ATTEMPTS = 5;
+  // Hard budget so retries stay inside serverless function limits.
   const TOTAL_BUDGET_MS = 50_000;
   const budgetStart = Date.now();
 
-  for (const { provider, models } of order) {
-    let modelsToTry: string[];
-    if (options.model) {
-      const isSupportedByProvider = models.includes(options.model);
-      const isPreferredProvider = options.provider === provider;
-      if (isSupportedByProvider || isPreferredProvider) {
-        modelsToTry = [options.model, ...models].filter((m, i, a) => a.indexOf(m) === i);
-      } else {
-        modelsToTry = models;
-      }
-    } else {
-      modelsToTry = models;
+  for (const model of modelsToTry) {
+    if (totalAttempts >= MAX_TOTAL_ATTEMPTS || totalAttempts >= modelsToTry.length) break;
+
+    const elapsed = Date.now() - budgetStart;
+    if (elapsed >= TOTAL_BUDGET_MS) {
+      logger.warn(`AI total budget exhausted after ${elapsed}ms and ${totalAttempts} attempts`);
+      break;
     }
+    totalAttempts++;
 
-    for (const model of modelsToTry) {
-      if (totalAttempts >= MAX_TOTAL_ATTEMPTS) break;
+    const remaining = TOTAL_BUDGET_MS - elapsed;
+    const effectiveTimeout = Math.min(timeoutMs, remaining);
 
-      const elapsed = Date.now() - budgetStart;
-      if (elapsed >= TOTAL_BUDGET_MS) {
-        logger.warn(`AI total budget exhausted after ${elapsed}ms and ${totalAttempts} attempts`);
-        break;
-      }
-      totalAttempts++;
-
-      // Clamp per-call timeout to remaining budget so we don't overshoot.
-      const remaining = TOTAL_BUDGET_MS - elapsed;
-      const effectiveTimeout = Math.min(timeoutMs, remaining);
-
-      try {
-        return await callProvider(provider, model, options.messages, temperature, maxTokens, effectiveTimeout);
-      } catch (error: unknown) {
-        const msg = error instanceof Error ? error.message : String(error);
-        logger.warn(`AI call failed [${provider}/${model}]: ${msg}`);
-        lastError = error instanceof Error ? error : new Error(msg);
-      }
+    try {
+      return await callOllama(model, options.messages, temperature, maxTokens, effectiveTimeout);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error);
+      logger.warn(`AI call failed [ollama/${model}]: ${msg}`);
+      lastError = error instanceof Error ? error : new Error(msg);
     }
   }
 
-  throw lastError || new Error("All AI providers and models failed");
+  throw lastError || new Error("All Ollama Cloud models failed");
 }
 
 // ---------------------------------------------------------------------------
@@ -379,112 +275,104 @@ export async function aiComplete(options: AIOptions): Promise<AIResult> {
 // ---------------------------------------------------------------------------
 
 export async function* aiStream(options: AIOptions): AsyncIterable<string> {
-  const order = buildProviderOrder(options.provider);
-  const timeoutMs = options.timeout ?? 55_000;
+  if (!keyManager.isConfigured("ollama")) {
+    throw new Error(
+      "No AI providers configured. Set OLLAMA_API_KEY (Ollama Cloud) in your environment."
+    );
+  }
 
+  const timeoutMs = options.timeout ?? 55_000;
+  const modelsToTry = buildModelsToTry(options.model);
   let lastError: Error | null = null;
 
-  for (const { provider, models } of order) {
-    let modelsToTry: string[];
-    if (options.model) {
-      const isSupportedByProvider = models.includes(options.model);
-      const isPreferredProvider = options.provider === provider;
-      if (isSupportedByProvider || isPreferredProvider) {
-        modelsToTry = [options.model, ...models].filter((m, i, a) => a.indexOf(m) === i);
-      } else {
-        modelsToTry = models;
+  for (const model of modelsToTry.slice(0, 3)) {
+    const apiKey = keyManager.getKey("ollama");
+    if (!apiKey) continue;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(getChatUrl(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: normalizeMessages(options.messages),
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens ?? 4096,
+          stream: true,
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timer);
+
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => "");
+        keyManager.reportError("ollama", apiKey);
+        throw new Error(`ollama stream error (${response.status}): ${errorText.slice(0, 500)}`);
       }
-    } else {
-      modelsToTry = models;
-    }
 
-    for (const model of modelsToTry) {
-      const apiKey = keyManager.getKey(provider);
-      if (!apiKey) continue;
+      keyManager.reportSuccess("ollama", apiKey);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("No response body");
 
-      const cfg = PROVIDER_CONFIGS[provider];
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let yielded = false;
 
-      try {
-        const response = await fetch(cfg.getUrl(model), {
-          method: "POST",
-          headers: cfg.getHeaders(apiKey),
-          body: JSON.stringify({
-            model,
-            messages: options.messages.map((m) => ({
-              role: m.role,
-              content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
-            })),
-            temperature: options.temperature ?? 0.7,
-            max_tokens: options.maxTokens ?? 4096,
-            stream: true,
-          }),
-          signal: controller.signal,
-        });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
 
-        clearTimeout(timer);
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
 
-        if (!response.ok) {
-          const errorText = await response.text();
-          throw new Error(`${provider} stream error (${response.status}): ${errorText}`);
-        }
-
-        const reader = response.body?.getReader();
-        if (!reader) throw new Error("No response body");
-
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let yielded = false;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-
-          for (const line of lines) {
-            if (line.startsWith("data: ")) {
-              const data = line.slice(6);
-              if (data === "[DONE]") {
-                recordSuccess(provider, Date.now());
-                return;
+        for (const line of lines) {
+          if (line.startsWith("data: ")) {
+            const data = line.slice(6).trim();
+            if (data === "[DONE]") {
+              recordSuccess("ollama", Date.now());
+              return;
+            }
+            try {
+              const json = JSON.parse(data);
+              const content = json.choices?.[0]?.delta?.content;
+              if (content) {
+                yielded = true;
+                yield content;
               }
-              try {
-                const json = JSON.parse(data);
-                const content = json.choices?.[0]?.delta?.content;
-                if (content) {
-                  yielded = true;
-                  yield content;
-                }
-              } catch {
-                // Ignore parse errors for incomplete chunks
-              }
+            } catch {
+              // Ignore parse errors for incomplete chunks
             }
           }
         }
+      }
 
-        if (yielded) {
-          recordSuccess(provider, Date.now());
-          return;
-        }
-      } catch (error) {
-        clearTimeout(timer);
-        recordFailure(provider);
-        if (error instanceof Error && error.name === "AbortError") {
-          lastError = new Error(`${provider}/${model} stream timed out after ${timeoutMs}ms`);
-        } else {
-          const msg = error instanceof Error ? error.message : String(error);
-          logger.warn(`AI stream failed [${provider}/${model}]: ${msg}`);
-          lastError = error instanceof Error ? error : new Error(msg);
-        }
+      if (yielded) {
+        recordSuccess("ollama", Date.now());
+        return;
+      }
+      throw new Error(`Empty stream from ollama model ${model}`);
+    } catch (error) {
+      clearTimeout(timer);
+      recordFailure("ollama");
+      if (error instanceof Error && error.name === "AbortError") {
+        lastError = new Error(`ollama/${model} stream timed out after ${timeoutMs}ms`);
+      } else {
+        const msg = error instanceof Error ? error.message : String(error);
+        logger.warn(`AI stream failed [ollama/${model}]: ${msg}`);
+        lastError = error instanceof Error ? error : new Error(msg);
       }
     }
   }
 
-  throw lastError || new Error("All AI providers failed for streaming");
+  throw lastError || new Error("All Ollama Cloud models failed for streaming");
 }
 
 // ---------------------------------------------------------------------------
@@ -492,10 +380,11 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
 // ---------------------------------------------------------------------------
 
 export async function aiEmbed(text: string): Promise<number[]> {
-  const apiKey = keyManager.getKey("opencode-zen");
+  const apiKey = keyManager.getKey("ollama");
+  const embedModel = getEmbedModel();
 
-  if (!apiKey) {
-    logger.warn("No OpenCode Zen key for embeddings, returning zero vector");
+  if (!apiKey || !embedModel) {
+    logger.warn("Ollama embeddings not configured (set OLLAMA_EMBED_MODEL), returning zero vector");
     return new Array(1536).fill(0);
   }
 
@@ -508,13 +397,13 @@ export async function aiEmbed(text: string): Promise<number[]> {
       },
       body: JSON.stringify({
         input: text,
-        model: "text-embedding-zen",
+        model: embedModel,
       }),
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`OpenCode Zen embedding error (${response.status}): ${errorText}`);
+      const errorText = await response.text().catch(() => "");
+      throw new Error(`Ollama embedding error (${response.status}): ${errorText.slice(0, 300)}`);
     }
 
     const data = await response.json();
@@ -530,21 +419,19 @@ export async function aiEmbed(text: string): Promise<number[]> {
 // ---------------------------------------------------------------------------
 
 export function getProviderHealth(): Record<string, unknown> {
-  const ALL_PROVIDERS: ProviderName[] = ["opencode-go", "opencode-zen", "github-models", "huggingface"];
-  const configured = ALL_PROVIDERS.filter((p) => keyManager.isConfigured(p));
+  const configured = keyManager.isConfigured("ollama");
   const health: Record<string, unknown> = {};
 
-  for (const p of configured) {
-    const s = getStats(p);
-    health[p] = {
+  if (configured) {
+    const s = getStats("ollama");
+    health.ollama = {
       configured: true,
-      models: ALL_FREE_MODELS[p]?.length ?? 0,
+      models: FALLBACK_MODELS.length,
       successCount: s.successCount,
       failCount: s.failCount,
       avgLatencyMs: s.successCount > 0 ? Math.round(s.totalLatencyMs / s.successCount) : null,
     };
   }
 
-  return { providers: health, activeProviders: configured.length };
+  return { providers: health, activeProviders: configured ? 1 : 0 };
 }
-

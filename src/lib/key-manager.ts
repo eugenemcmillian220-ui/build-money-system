@@ -1,22 +1,13 @@
-// Legacy providers (Groq/Gemini/OpenAI/OpenRouter) have been fully removed.
 /**
  * key-manager.ts
- * Single-key manager for approved providers:
- *   - opencode-go   (Go subscription: paid primary)
- *   - opencode-zen  (Zen pay-as-you-go: fallback 1)
- *   - github-models (Free tier via GitHub PAT: fallback 2)
- *   - huggingface   (Free tier via HF token: fallback 3)
+ * Single-key manager for the approved AI provider:
+ *   - ollama (Ollama Cloud, key from OLLAMA_API_KEY or OLLAMA_CLOUD_API_KEY)
  *
- * NOTE: Multi-key pool rotation has been removed.
  * One key per provider. If a key hits errors it enters cooldown,
  * then automatically recovers after COOLDOWN_MS.
  */
 
-export type ProviderName =
-  | "opencode-go"
-  | "opencode-zen"
-  | "github-models"
-  | "huggingface";
+export type ProviderName = "ollama";
 
 interface KeyEntry {
   key: string;
@@ -27,16 +18,16 @@ interface KeyEntry {
 const COOLDOWN_MS = 60_000; // 60 seconds
 const ERROR_THRESHOLD = 3;
 
+const ALL_PROVIDERS: ProviderName[] = ["ollama"];
+
 class KeyManager {
   private entries: Map<ProviderName, KeyEntry | null> = new Map();
 
   constructor() {
-    // Multi-alias resolution: first non-empty env var wins.
-    // Supports comma-separated key pools — first key in the list is used.
-    this.entries.set("opencode-go",    this.readFirstKey(["OPENCODE_GO_API_KEY", "OPENCODE_GO_API_KEYS"]));
-    this.entries.set("opencode-zen",   this.readFirstKey(["OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_API_KEYS"]));
-    this.entries.set("github-models",  this.readFirstKey(["GITHUB_MODELS_TOKEN", "GITHUB_MODELS_TOKENS", "GITHUB_TOKEN", "GITHUB_ACCESS_TOKEN"]));
-    this.entries.set("huggingface",    this.readFirstKey(["HUGGINGFACE_API_KEY", "HF_TOKEN", "HUGGINGFACE_TOKEN", "HF_API_KEY", "HF_API_KEYS"]));
+    this.entries.set(
+      "ollama",
+      this.readFirstKey(["OLLAMA_API_KEY", "OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEYS"]),
+    );
   }
 
   private readKey(envVar: string): KeyEntry | null {
@@ -61,8 +52,7 @@ class KeyManager {
   }
 
   isAnyConfigured(): boolean {
-    const providers: ProviderName[] = ["opencode-go", "opencode-zen", "github-models", "huggingface"];
-    return providers.some((p) => this.isConfigured(p));
+    return ALL_PROVIDERS.some((p) => this.isConfigured(p));
   }
 
   getKey(provider: ProviderName): string | null {
@@ -104,24 +94,15 @@ class KeyManager {
 
   resetKey(provider: ProviderName): void {
     const envAliases: Record<ProviderName, string[]> = {
-      "opencode-go":   ["OPENCODE_GO_API_KEY", "OPENCODE_GO_API_KEYS"],
-      "opencode-zen":  ["OPENCODE_ZEN_API_KEY", "OPENCODE_ZEN_API_KEYS"],
-      "github-models": ["GITHUB_MODELS_TOKEN", "GITHUB_MODELS_TOKENS", "GITHUB_TOKEN", "GITHUB_ACCESS_TOKEN"],
-      "huggingface":   ["HUGGINGFACE_API_KEY", "HF_TOKEN", "HUGGINGFACE_TOKEN", "HF_API_KEY", "HF_API_KEYS"],
+      ollama: ["OLLAMA_API_KEY", "OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEYS"],
     };
     this.entries.set(provider, this.readFirstKey(envAliases[provider]));
   }
 
   status(): Record<ProviderName, { configured: boolean; onCooldown: boolean; cooldownRemainingMs: number }> {
     const now = Date.now();
-    const providers: ProviderName[] = [
-      "opencode-go",
-      "opencode-zen",
-      "github-models",
-      "huggingface",
-    ];
     return Object.fromEntries(
-      providers.map((p) => {
+      ALL_PROVIDERS.map((p) => {
         const entry = this.entries.get(p);
         const cooldownRemaining = entry ? Math.max(0, entry.cooldownUntil - now) : 0;
         return [

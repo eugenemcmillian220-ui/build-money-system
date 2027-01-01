@@ -3,6 +3,7 @@ export const runtime = "nodejs";
 
 import { NextRequest, NextResponse } from "next/server";
 import { swarmMesh } from "@/lib/swarm-mesh";
+import { isAuthorizedCron } from "@/lib/cron-auth";
 
 /**
  * Phase 22 Cron: Federation Mesh Sync
@@ -11,10 +12,7 @@ import { swarmMesh } from "@/lib/swarm-mesh";
  * - Reports federation health stats
  */
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET;
-
-  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+  if (!isAuthorizedCron(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

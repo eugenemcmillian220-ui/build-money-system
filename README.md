@@ -2,24 +2,24 @@
 
 > One prompt. 25 AI agents. A production SaaS, shipped autonomously.
 
-[![Next.js](https://img.shields.io/badge/Next.js-14-black?style=flat-square&logo=next.js)](https://nextjs.org)
+[![Next.js](https://img.shields.io/badge/Next.js-15-black?style=flat-square&logo=next.js)](https://nextjs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-blue?style=flat-square&logo=typescript)](https://typescriptlang.org)
 [![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-green?style=flat-square&logo=supabase)](https://supabase.com)
-[![Railway](https://img.shields.io/badge/Pipeline-Railway-purple?style=flat-square)](https://railway.app)
-[![Vercel](https://img.shields.io/badge/Frontend-Vercel-black?style=flat-square&logo=vercel)](https://vercel.com)
+[![Render](https://img.shields.io/badge/Host-Render-black?style=flat-square&logo=render)](https://render.com)
+[![Ollama](https://img.shields.io/badge/AI-Ollama%20Cloud-orange?style=flat-square)](https://ollama.com)
 [![Stripe](https://img.shields.io/badge/Payments-Stripe-blue?style=flat-square&logo=stripe)](https://stripe.com)
 
-Sovereign Forge OS transforms natural language prompts into autonomous, revenue-generating SaaS products using a swarm of specialized AI agents across a 25-phase pipeline — running on Railway with no timeout ceiling.
+Sovereign Forge OS transforms natural language prompts into autonomous, revenue-generating SaaS products using a swarm of specialized AI agents across a 25-phase pipeline — running on Render with Ollama Cloud for AI.
 
 ---
 
 ## Architecture
 
 ```text
-Vercel (Next.js)              Railway (Node.js)
+Render (Next.js)              Render worker (Node.js)
 ──────────────────            ──────────────────────────
 Auth + credit gate    →  →   25-phase AI pipeline
-POST /api/pipeline/start      No timeout ceiling
+POST /api/pipeline/start      Ollama Cloud models
 Returns 202 instantly         Updates Supabase per phase
 ~200ms response               Runs until complete
 
@@ -34,8 +34,8 @@ Returns 202 instantly         Updates Supabase per phase
         └─────────────────────┘
 ```
 
-**Why Railway?**  
-Vercel handles auth and the credit gate, then hands execution to Railway (`/pipeline/execute`). Railway runs the full pipeline asynchronously and updates job state in Supabase.
+**Why Render?**  
+The Render web app handles auth and the credit gate, then hands execution to the Render worker (`/pipeline/execute`). The worker runs the full pipeline asynchronously with Ollama Cloud and updates job state in Supabase. Code checks and previews use Render Sandbox (public beta).
 
 ---
 
@@ -44,27 +44,26 @@ Vercel handles auth and the credit gate, then hands execution to Railway (`/pipe
 | Layer | Technology |
 |---|---|
 | Frontend | Next.js 15 App Router, React 19, TypeScript |
-| Pipeline Backend | Express on Railway |
+| Pipeline Backend | Express worker on Render |
 | Database | Supabase PostgreSQL |
 | Auth | Supabase SSR Auth |
 | Payments | Stripe |
 | Monitoring | Sentry, PostHog |
-| Deployment | Vercel (frontend) + Railway (pipeline backend) |
+| Deployment | Render (web app + pipeline worker) |
 
 ---
 
 ## LLM Provider Chain
 
-Providers are tried in strict fallback order. No other providers are used.
+All pipeline and workflow calls use Ollama Cloud through the OpenAI-compatible API at `https://ollama.com/v1` with `OLLAMA_API_KEY`.
 
-| Priority | Provider | Format | Endpoint |
-|---|---|---|---|
-| 1 | OpenCode Go | Anthropic-compatible (MiniMax models) | `/zen/go/v1/messages` |
-| 2 | OpenCode Zen | OpenAI-compatible | `/zen/v1/chat/completions` |
-| 3 | GitHub Models | OpenAI-compatible | `/chat/completions` |
-| 4 | Hugging Face | OpenAI-compatible | `/chat/completions` |
+| Role | Default model | Override |
+|---|---|---|
+| Planning / default | `deepseek-v4.1-flash` | `OLLAMA_MODEL` |
+| Codegen | `kimi-k2.7-code` | `OLLAMA_CODE_MODEL` |
+| Polish / analyze | `kimi-k3.1-pro` | `OLLAMA_REASONING_MODEL` |
 
-Retry logic: `withRetry(..., 2, 500)` per provider before moving to the next provider.
+If the selected model fails, the router falls back through other Ollama Cloud models (`glm-5.3-flash`, `gpt-oss:20b`, `mistral-large-4`, `gemma4:31b`).
 
 ---
 
@@ -111,7 +110,7 @@ Retry logic: `withRetry(..., 2, 500)` per provider before moving to the next pro
 - Credits purchased via Stripe checkout
 - Balance visible in dashboard
 - Atomic credit deduction via Supabase RPC (row-locked, race-condition safe)
-- Auto-refund if job creation fails before Railway handoff
+- Auto-refund if job creation fails before worker handoff
 - Stripe webhook adds credits idempotently on successful payment
 
 ---
@@ -120,14 +119,14 @@ Retry logic: `withRetry(..., 2, 500)` per provider before moving to the next pro
 
 ```text
 1. User submits product spec on dashboard
-2. POST /api/pipeline/start (Vercel)
+2. POST /api/pipeline/start (Render)
    → Supabase auth check
    → Atomic credit deduction (Supabase RPC)
    → Job created: status = 'queued'
-   → POST fired to Railway /pipeline/execute (fire and forget)
+   → POST fired to Render worker /pipeline/execute (fire and forget)
    → 202 + jobId returned
 
-3. Railway receives job
+3. Render worker receives job
    → status = 'running'
    → Runs all 25 phases sequentially
    → Each phase stores output
@@ -145,21 +144,26 @@ Retry logic: `withRetry(..., 2, 500)` per provider before moving to the next pro
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+
+- pnpm 9 (`packageManager` is pinned to `pnpm@9.15.9`)
 - Supabase project
-- Railway account
-- Vercel account
+- Render account with an API key (`RENDER_API_KEY`)
+- Render Sandbox access (public beta) on the same Render account
+- Ollama Cloud API key (`OLLAMA_API_KEY`)
+- GitHub token (`GITHUB_ACCESS_TOKEN`) with access to the target repo, used for Render deploy sync
 - Stripe account
-- OpenCode Go API key
 
 ### 1. Clone and install
 
 ```bash
 git clone https://github.com/eugenemcmillian220-ui/build-money-system.git
 cd build-money-system
-npm install
+pnpm install
 cd railway && npm install && cd ..
 ```
+
+Install root dependencies from `pnpm-lock.yaml` only. CI runs
+`pnpm install --frozen-lockfile`.
 
 ### 2. Environment variables
 
@@ -170,54 +174,56 @@ cp .env.example .env.local
 **Environment variables found in source (`process.env.*`):**
 
 ```env
-ADMIN_API_KEYS
-CRON_SECRET
-DISCORD_TOKEN
-E
-GITHUB_ACCESS_TOKEN
-GITHUB_MODELS_API_URL
-GITHUB_MODELS_TOKENS
-GITHUB_TOKEN
-HF_API_KEY
-HF_API_KEYS
-HF_API_URL
-HF_TOKEN
-HUGGINGFACE_API_URL
-HUGGINGFACE_TOKEN
-LOG_LEVEL
-NEXT_PHASE
-NEXT_PUBLIC_SENTRY_DSN
-NEXT_PUBLIC_SITE_URL
-NEXT_PUBLIC_SUPABASE_ANON_KEY
+# Supabase
 NEXT_PUBLIC_SUPABASE_URL
-NODE_ENV
-OPENCODE_GO_API_KEY
-OPENCODE_GO_API_KEYS
-OPENCODE_GO_API_URL
-OPENCODE_ZEN_API_KEY
-OPENCODE_ZEN_API_KEYS
-OPENCODE_ZEN_API_URL
-OPENCODE_ZEN_EMBED_URL
-PORT
-RAILWAY_BACKEND_URL
-RAILWAY_INTERNAL_SECRET
-RAILWAY_PUBLIC_DOMAIN
-SKIP_ENV_VALIDATION
-SLACK_TOKEN
-STRIPE_ACCOUNT_ID
-STRIPE_SECRET_KEY
-STRIPE_WEBHOOK_SECRET
+NEXT_PUBLIC_SUPABASE_ANON_KEY
 SUPABASE_SERVICE_ROLE_KEY
-SUPABASE_URL
-VERCEL_ACCESS_TOKEN
-VERCEL_APP_URL
-VERCEL_BRANCH_URL
-VERCEL_GIT_COMMIT_SHA
-VERCEL_TOKEN
-VERCEL_URL
-WORKER_BASE_URL
+
+# Render (deployment, worker, sandbox)
+RENDER_API_KEY
+RENDER_WORKSPACE_ID
+RENDER_REGION
+RENDER_PLAN
+RENDER_WORKER_URL
+RENDER_SANDBOX_PLAN
+RENDER_SANDBOX_TIMEOUT_SECONDS
+RENDER_SANDBOX_IDLE_TIMEOUT_SECONDS
+
+# Ollama Cloud (AI pipeline + workflow)
+OLLAMA_API_KEY
+OLLAMA_BASE_URL
+OLLAMA_MODEL
+OLLAMA_CODE_MODEL
+OLLAMA_REASONING_MODEL
+OLLAMA_EMBED_MODEL
+
+# GitHub (export + Render deploy sync)
+GITHUB_ACCESS_TOKEN
+GITHUB_DEFAULT_BRANCH
+
+# Stripe
+STRIPE_SECRET_KEY
+NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
+STRIPE_WEBHOOK_SECRET
+
+# App config
+NEXT_PUBLIC_SITE_URL
 WORKER_SHARED_SECRET
+CRON_SECRET
+ADMIN_API_KEYS
+NODE_ENV
+PORT
+LOG_LEVEL
+SKIP_ENV_VALIDATION
+
+# Optional monitoring
+NEXT_PUBLIC_SENTRY_DSN
+SENTRY_DSN
+NEXT_PUBLIC_POSTHOG_KEY
+NEXT_PUBLIC_POSTHOG_HOST
 ```
+
+Render sets these at runtime: `RENDER_EXTERNAL_URL`, `RENDER_EXTERNAL_HOSTNAME`, `RENDER_GIT_COMMIT`, `PORT`.
 
 ### 3. Database setup
 
@@ -250,19 +256,41 @@ Migrations:
 ### 4. Run locally
 
 ```bash
-npm run dev
+pnpm dev
 cd railway && npm run build && npm start
 ```
 
-### 5. Deploy
+Dev and production builds use Turbopack (`next dev --turbopack` and
+`next build --turbopack`).
 
-**Vercel**
-```bash
-vercel --prod
-```
+### 5. Deploy on Render
 
-**Railway**  
-Use `railway/railway.toml` with `buildCommand = "npm install && npm run build"` and `startCommand = "node dist/server.js"`.
+Render deploys from Git. Push the repo to GitHub first, then deploy with the
+Blueprint file `render.yaml`.
+
+1. Create a new Blueprint in the Render dashboard and select `render.yaml`.
+2. Set the environment variables marked `sync: false`:
+   - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `OLLAMA_API_KEY` (base URL defaults to `https://ollama.com/v1`)
+   - `RENDER_API_KEY`, `RENDER_WORKSPACE_ID`
+   - `GITHUB_ACCESS_TOKEN`
+   - `WORKER_SHARED_SECRET`, `RENDER_WORKER_URL`
+   - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `CRON_SECRET`
+3. Apply the Blueprint. Render creates two services:
+   - `sovereign-forge` — Next.js web app (`/api/health` health check)
+   - `sovereign-forge-worker` — pipeline worker from `railway/` (`/health` health check)
+4. Set `NEXT_PUBLIC_SITE_URL` to the public URL of `sovereign-forge`.
+5. Set `RENDER_WORKER_URL` to the public URL of `sovereign-forge-worker`.
+
+**Render Sandbox (public beta)**  
+Generated code checks and previews run in Render Sandbox via the Render REST API.
+The app uses `RENDER_API_KEY` to create a sandbox, upload files, run commands,
+open port 3000, and terminate the sandbox. If `RENDER_API_KEY` is missing or the
+API fails, the app falls back to local structural validation.
+
+**Note:** the app and worker read `GITHUB_ACCESS_TOKEN` for deploy sync. If the
+project secret is named `GITHUB_TOKEN`, copy its value into `GITHUB_ACCESS_TOKEN`
+in the Render dashboard.
 
 ---
 
@@ -333,9 +361,11 @@ Root docs/config:
 
 ## Security
 
-- Railway pipeline endpoint checks `Authorization: Bearer ${RAILWAY_INTERNAL_SECRET}`.
-- Railway CORS origin is restricted via `VERCEL_APP_URL`.
+- Render pipeline worker endpoint checks `Authorization: Bearer ${WORKER_SHARED_SECRET}`.
+- Worker CORS origin is restricted via `NEXT_PUBLIC_SITE_URL`.
 - Supabase service role key is used server-side.
+- `/api/cron/*` routes require `Authorization: Bearer <CRON_SECRET>` and fail closed when `CRON_SECRET` is not set (see `docs/CRON_SECURITY.md`).
+- Middleware public routes: `/`, `/login`, `/signup`, `/pricing`, `/auth/callback`, `/docs/*`, the health endpoints, webhooks, `/api/manifest/worker`, and self-authenticated `/api/cron/*` routes.
 - No banned providers are used in the runtime provider chain.
 
 ---
@@ -348,13 +378,13 @@ MIT License.
 
 **Sovereign Forge OS v3.0.0** · *From Idea To Revenue. Autonomously.*
 
-### GitHub Actions cron fallback for Hobby plan
+### Scheduled pipeline cleanup
 
-Vercel Hobby only allows one cron run per day. To keep `/api/cron/pipeline-cleanup` on a 30-minute schedule, use `.github/workflows/pipeline-cleanup-cron.yml`.
+Use `.github/workflows/pipeline-cleanup-cron.yml` to run `/api/cron/pipeline-cleanup` on a 30-minute schedule, or add a Render cron job that calls the same URL.
 
 Required repository secrets:
 
-- `CRON_PIPELINE_CLEANUP_URL` (example: `https://<your-domain>/api/cron/pipeline-cleanup`)
+- `CRON_PIPELINE_CLEANUP_URL` (example: `https://<your-app>.onrender.com/api/cron/pipeline-cleanup`)
 - `CRON_SECRET` (must match the app's `CRON_SECRET` env var)
 
 The workflow runs every 30 minutes and can also be run manually from the Actions tab.

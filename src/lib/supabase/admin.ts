@@ -19,7 +19,7 @@ function createAdminClient(): SupabaseClient | null {
     if (isProduction && !isBuildTime) {
       throw new Error(
         "FATAL: NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in production. " +
-        "Set them in your Vercel environment variables."
+        "Set them in your Render environment variables."
       );
     }
 

@@ -27,10 +27,10 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return fail(ErrorCode.INVALID_INPUT, 'Invalid pipeline start payload', 400, parsed.error.flatten())
   const { spec } = parsed.data
 
-  const railwayUrl = process.env.RAILWAY_BACKEND_URL
-  const railwaySecret = process.env.RAILWAY_INTERNAL_SECRET || process.env.WORKER_SHARED_SECRET
-  if (!railwayUrl || !railwaySecret) {
-    console.error('[pipeline/start] RAILWAY_BACKEND_URL or secret not set')
+  const workerUrl = process.env.RENDER_WORKER_URL || process.env.RENDER_BACKEND_URL || process.env.RAILWAY_BACKEND_URL
+  const workerSecret = process.env.RENDER_INTERNAL_SECRET || process.env.RAILWAY_INTERNAL_SECRET || process.env.WORKER_SHARED_SECRET
+  if (!workerUrl || !workerSecret) {
+    console.error('[pipeline/start] RENDER_WORKER_URL or WORKER_SHARED_SECRET not set')
     return fail(ErrorCode.INTERNAL_ERROR, 'Pipeline service not configured', 503)
   }
 
@@ -53,22 +53,22 @@ export async function POST(req: NextRequest) {
   try {
     const ctrl = new AbortController()
     const tid = setTimeout(() => ctrl.abort(), HANDOFF_TIMEOUT_MS)
-    const railwayRes = await fetch(railwayUrl + '/pipeline/execute', {
+    const workerRes = await fetch(workerUrl.replace(/\/+$/, '') + '/pipeline/execute', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + railwaySecret },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + workerSecret },
       body: JSON.stringify({ jobId: job.id, userId: user.id, spec }),
       signal: ctrl.signal,
     })
     clearTimeout(tid)
-    if (!railwayRes.ok) {
-      const errText = await railwayRes.text().catch(() => '')
-      throw new Error('Railway ' + railwayRes.status + ': ' + errText.slice(0, 200))
+    if (!workerRes.ok) {
+      const errText = await workerRes.text().catch(() => '')
+      throw new Error('Render worker ' + workerRes.status + ': ' + errText.slice(0, 200))
     }
   } catch (handoffErr) {
     const msg = handoffErr instanceof Error ? handoffErr.message : String(handoffErr)
-    console.error('[pipeline/start] Railway handoff failed:', msg)
+    console.error('[pipeline/start] Render worker handoff failed:', msg)
     await svc().from('pipeline_jobs')
-      .update({ status: 'failed', error: 'Railway handoff failed: ' + msg, updated_at: new Date().toISOString() })
+      .update({ status: 'failed', error: 'Render worker handoff failed: ' + msg, updated_at: new Date().toISOString() })
       .eq('id', job.id)
     await refundCredits(user.id, PIPELINE_COST_CREDITS).catch((e) =>
       console.error('[pipeline/start] refund after handoff failure:', e))

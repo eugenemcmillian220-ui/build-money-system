@@ -1,9 +1,7 @@
-// DA-066 FIX: TODO: Replace global mutable state with DB-backed store
 export const dynamic = "force-dynamic";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { NextRequest, NextResponse } from "next/server";
-import { isDatabaseAvailable } from "@/lib/supabase/db";
-import { getAllProjects, saveProject, getAllProjects as getAllMemProjects } from "@/lib/memory";
+import { listProjects, saveProjectRecord } from "@/lib/project-store";
 import { Project } from "@/lib/types";
 import crypto from "crypto";
 
@@ -19,13 +17,7 @@ export async function GET(): Promise<Response> {
   if (isAuthError(authResult)) return authResult;
 
   try {
-    let projects: Project[];
-    
-    if (isDatabaseAvailable()) {
-      projects = getAllMemProjects();
-    } else {
-      projects = getAllProjects();
-    }
+    const projects = await listProjects(authResult.user.id);
 
     return NextResponse.json({ 
       projects,
@@ -45,39 +37,40 @@ export async function GET(): Promise<Response> {
  * Store learning data in memory
  */
 export async function POST(request: NextRequest): Promise<Response> {
+  const authResult = await requireAuth();
+  if (isAuthError(authResult)) return authResult;
+
   try {
     const body = await request.json();
     const { type, data } = body;
 
-    if (!type || !data) {
+    if (!type || data === undefined || data === null) {
       return NextResponse.json(
         { error: "type and data are required" },
         { status: 400 }
       );
     }
 
-    // For learning data, create a project-like entry
-    if (type === "learning") {
-      const learningEntry: Project = {
-        id: crypto.randomUUID(),
-        files: {},
-        description: `Learning: ${JSON.stringify(data).slice(0, 100)}`,
-        timestamp: Date.now(),
-        createdAt: new Date().toISOString(),
-        metadata: { learningType: type, data },
-      };
-
-      if (isDatabaseAvailable()) {
-        // Would save to database in production
-      }
-      
-      // Save to memory for fallback
-      saveProject(learningEntry);
-
-      return NextResponse.json({ success: true, entry: learningEntry }, { status: 201 });
+    if (type !== "learning") {
+      return NextResponse.json(
+        { error: "Unsupported memory type" },
+        { status: 400 }
+      );
     }
 
-    return NextResponse.json({ success: true, message: "Memory stored" });
+    // Learning data is stored as a project-like entry.
+    const learningEntry: Project = {
+      id: crypto.randomUUID(),
+      files: {},
+      description: `Learning: ${JSON.stringify(data).slice(0, 100)}`,
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+      userId: authResult.user.id,
+      metadata: { learningType: type, data },
+    };
+
+    await saveProjectRecord(learningEntry);
+    return NextResponse.json({ success: true, entry: learningEntry }, { status: 201 });
   } catch (error) {
     console.error("Failed to store memory:", error);
     return NextResponse.json(

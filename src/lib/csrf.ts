@@ -2,7 +2,7 @@
  * CSRF Protection for API mutation routes.
  *
  * Strategy: Origin/Referer header validation (stateless, no tokens needed).
- * Works perfectly for Next.js API routes behind Vercel.
+ * Works for Next.js API routes behind Render.
  *
  * - GET/HEAD/OPTIONS are safe methods → skip check
  * - POST/PUT/PATCH/DELETE must have a matching Origin or Referer header
@@ -25,12 +25,16 @@ function getAllowedOrigins(): string[] {
     origins.push(new URL(process.env.NEXT_PUBLIC_SITE_URL).origin);
   }
 
-  // Vercel auto-generated URLs
-  if (process.env.VERCEL_URL) {
-    origins.push(`https://${process.env.VERCEL_URL}`);
+  // Render public URL
+  if (process.env.RENDER_EXTERNAL_URL) {
+    try {
+      origins.push(new URL(process.env.RENDER_EXTERNAL_URL).origin);
+    } catch {
+      // ignore invalid URL
+    }
   }
-  if (process.env.VERCEL_BRANCH_URL) {
-    origins.push(`https://${process.env.VERCEL_BRANCH_URL}`);
+  if (process.env.RENDER_EXTERNAL_HOSTNAME) {
+    origins.push(`https://${process.env.RENDER_EXTERNAL_HOSTNAME}`);
   }
 
   // Local development

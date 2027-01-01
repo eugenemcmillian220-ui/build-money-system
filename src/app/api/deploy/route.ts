@@ -1,9 +1,8 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
-import { isVercelAvailable } from "@/lib/agent";
-import { loadProjectDB, isDatabaseAvailable } from "@/lib/supabase/db";
-import { loadProject } from "@/lib/memory";
-import { createVercelDeploy, getDeploymentStatus } from "@/lib/deploy";
+import { isRenderAvailable } from "@/lib/agent";
+import { listProjects, loadProjectById, saveProjectRecord } from "@/lib/project-store";
+import { createRenderDeploy, getDeploymentStatus } from "@/lib/deploy";
 import { z } from "zod";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 
@@ -16,7 +15,7 @@ const deployRequestSchema = z.object({
 
 /**
  * POST /api/deploy
- * Deploy a project to Vercel
+ * Deploy a project to Render
  */
 export async function POST(request: NextRequest): Promise<Response> {
   try {
@@ -36,21 +35,14 @@ export async function POST(request: NextRequest): Promise<Response> {
 
     const { projectId } = parsed.data;
 
-    if (!isVercelAvailable()) {
+    if (!isRenderAvailable()) {
       return NextResponse.json(
-        { error: "Vercel integration not configured. Set VERCEL_TOKEN environment variable." },
+        { error: "Render integration not configured. Set RENDER_API_KEY environment variable." },
         { status: 503 }
       );
     }
 
-    // Load project
-    let project = null;
-    if (isDatabaseAvailable()) {
-      project = await loadProjectDB(projectId);
-    }
-    if (!project) {
-      project = loadProject(projectId) || null;
-    }
+    const project = await loadProjectById(projectId, authResult.user.id);
 
     if (!project) {
       return NextResponse.json(
@@ -71,8 +63,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
     }
 
-    // Create deployment
-    const result = await createVercelDeploy(
+    // Create Render deployment (syncs files to GitHub first)
+    const result = await createRenderDeploy(
       projectId,
       project.files,
       project.name || project.description?.slice(0, 50),
@@ -86,6 +78,10 @@ export async function POST(request: NextRequest): Promise<Response> {
         { error: result.error || "Deployment failed" },
         { status: 500 }
       );
+    }
+
+    if (result.deployment) {
+      await saveProjectRecord({ ...project, deployment: result.deployment });
     }
 
     return NextResponse.json({
@@ -121,10 +117,19 @@ export async function GET(request: NextRequest): Promise<Response> {
       );
     }
 
-    if (!isVercelAvailable()) {
+    if (!isRenderAvailable()) {
       return NextResponse.json(
-        { error: "Vercel integration not configured" },
+        { error: "Render integration not configured" },
         { status: 503 }
+      );
+    }
+
+    const projects = await listProjects(authResult.user.id);
+    const ownedProject = projects.find((project) => project.deployment?.id === deploymentId);
+    if (!ownedProject) {
+      return NextResponse.json(
+        { error: "Deployment not found" },
+        { status: 404 }
       );
     }
 

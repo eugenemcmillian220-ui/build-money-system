@@ -3,6 +3,7 @@ export const runtime = "nodejs";
 
 import { NextRequest, NextResponse } from "next/server";
 import { daoEngine } from "@/lib/dao-engine";
+import { isAuthorizedCron } from "@/lib/cron-auth";
 
 /**
  * Phase 19 Cron: DAO Maintenance
@@ -10,11 +11,8 @@ import { daoEngine } from "@/lib/dao-engine";
  * - Can be called by Vercel Cron or external scheduler
  */
 export async function GET(request: NextRequest) {
-  // Verify cron secret for production security
-  const authHeader = request.headers.get("authorization");
-  const cronSecret = process.env.CRON_SECRET;
-  
-  if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+  // Verify cron secret for production security (fails closed if unset)
+  if (!isAuthorizedCron(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

@@ -30,11 +30,11 @@ const BASE_STACK: TechStack = {
   frontend: ['Next.js', 'Tailwind CSS', 'React'],
   backend: ['Next.js API Routes', 'Node.js'],
   database: ['Supabase', 'PostgreSQL'],
-  infrastructure: ['Vercel', 'GitHub'],
+  infrastructure: ['Render', 'GitHub'],
 };
 
 const AI_STACK_ADDITIONS: Partial<TechStack> = {
-  backend: ['OpenCode Zen API', 'LangChain'],
+  backend: ['Ollama Cloud API', 'LangChain'],
   infrastructure: ['GitHub Models API', 'Hugging Face Inference'],
 };
 

@@ -11,7 +11,7 @@ FlowForge is a SaaS feature under `/flowforge/*` with 7 pages and 7 API routes u
 
 ## Local Dev Setup
 
-1. `cd` to the repo root and run `npm run dev`
+1. `cd` to the repo root and run `pnpm dev`
 2. The dev server uses Turbopack. Note: port 3000 may be in use — check the output for the actual port (e.g., 3001).
 3. No `.env` file is needed for FlowForge pages — they are self-contained with mock data in API routes.
 4. First page load triggers compilation (~10s). Subsequent loads are fast.
@@ -74,4 +74,4 @@ Vercel preview deployments for this repo may require password authentication (re
 
 ## Devin Secrets Needed
 
-No secrets are needed to test FlowForge pages — they use mock data and don't require Supabase or Stripe configuration. The existing environment config handles `npm install` via the maintenance section.
+No secrets are needed to test FlowForge pages — they use mock data and don't require Supabase or Stripe configuration. Install dependencies with `pnpm install` from the root `pnpm-lock.yaml`.

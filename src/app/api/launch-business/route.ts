@@ -4,12 +4,12 @@
  * Takes a business idea and runs the ENTIRE pipeline across all 25 phases and 3 modes: Elite, Universal, Nano.
  * Phase 1:  Component Forge      — Generate marketplace UI components
  * Phase 2:  SQL Forge            — Generate database schema
- * Phase 3:  Deployment Engine    — Validate GitHub + Vercel integration
+ * Phase 3:  Deployment Engine    — Validate GitHub + Render integration
  * Phase 4:  The Sentinel         — Security audit
  * Phase 5:  Growth Lab           — Growth strategy
  * Phase 6:  Revenue Engine       — Monetization plan
  * Phase 7:  The Healer           — Diagnostics
- * Phase 8:  DevOS Sandbox        — E2B sandbox environment
+ * Phase 8:  DevOS Sandbox        — Render Sandbox environment
  * Phase 9:  Enterprise Vision    — AppBuildAgent orchestration
  * Phase 10: Sovereign Economy    — Agent economy model
  * Phase 11: Hype Engine          — Marketing/viral strategy
@@ -161,9 +161,9 @@ Return ONLY SQL, no markdown fences.`;
 async function phase3(): Promise<PhaseResult> {
   const name = "Deployment Engine";
   const hasGithubToken = !!process.env.GITHUB_ACCESS_TOKEN || !!process.env.GITHUB_TOKEN;
-  const hasVercelToken = !!process.env.VERCEL_ACCESS_TOKEN || !!process.env.VERCEL_TOKEN;
-  const detail = `GitHub: ${hasGithubToken ? "ok" : "missing"} | Vercel: ${hasVercelToken ? "ok" : "missing"}`;
-  return { phase: 3, name, status: hasGithubToken || hasVercelToken ? "pass" : "degraded", elapsed: 0, detail };
+  const hasRenderToken = !!process.env.RENDER_API_KEY;
+  const detail = `GitHub: ${hasGithubToken ? "ok" : "missing"} | Render: ${hasRenderToken ? "ok" : "missing"}`;
+  return { phase: 3, name, status: hasGithubToken || hasRenderToken ? "pass" : "degraded", elapsed: 0, detail };
 }
 
 async function phase4(): Promise<PhaseResult> {
@@ -227,8 +227,8 @@ async function phase7(): Promise<PhaseResult> {
 async function phase8(): Promise<PhaseResult> {
   const name = "DevOS Sandbox";
   try {
-    const e2bKey = !!process.env.E2B_API_KEY;
-    return { phase: 8, name, status: e2bKey ? "pass" : "degraded", elapsed: 0, detail: `E2B API: ${e2bKey ? "configured" : "not configured"}` };
+    const renderKey = !!process.env.RENDER_API_KEY;
+    return { phase: 8, name, status: renderKey ? "pass" : "degraded", elapsed: 0, detail: `Render Sandbox: ${renderKey ? "configured" : "not configured"}` };
   } catch (e) {
     return { phase: 8, name, status: "fail", elapsed: 0, detail: "Sandbox check failed", error: String(e) };
   }

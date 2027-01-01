@@ -26,7 +26,7 @@ Analyze the project's tech stack and vendor dependencies. Identify cost optimiza
 Return JSON ONLY:
 {
   "vendorAudit": [
-    { "vendor": "Vercel", "currentCost": "$20/mo", "riskLevel": "low", "recommendation": "Evaluate Pro tier benefits", "projectedSavings": "$5/mo" }
+    { "vendor": "Render", "currentCost": "$0/mo", "riskLevel": "low", "recommendation": "Evaluate paid instance plans", "projectedSavings": "$0/mo" }
   ],
   "totalProjectedSavings": "$50/mo",
   "negotiationPriority": ["Database hosting", "CDN costs"]

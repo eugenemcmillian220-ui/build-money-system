@@ -89,7 +89,7 @@ export async function GET() {
   const health: HealthStatus = {
     status,
     timestamp: new Date().toISOString(),
-    version: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || "dev",
+    version: (process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA)?.slice(0, 7) || "dev",
     checks,
   };
 

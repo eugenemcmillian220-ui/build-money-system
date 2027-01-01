@@ -60,15 +60,7 @@ function checkDatabase() {
 }
 
 function checkLLM() {
-  const providers = (
-    ["opencode-zen", "opencode-go", "github-models", "huggingface"] as const
-  ).reduce(
-    (acc, p) => {
-      acc[p] = keyManager.isConfigured(p);
-      return acc;
-    },
-    {} as Record<string, boolean>,
-  );
+  const providers = { ollama: keyManager.isConfigured("ollama") };
 
   const available = Object.entries(providers).filter(([, v]) => v);
   const configured = available.length > 0;
@@ -77,35 +69,34 @@ function checkLLM() {
     name: "LLM Providers",
     pass: configured,
     message: configured
-      ? `${available.length} provider(s) configured: ${available.map(([p]) => p).join(", ")}`
-      : "No LLM providers configured. Set OPENCODE_ZEN_API_KEY.",
+      ? `Ollama Cloud configured`
+      : "No LLM provider configured. Set OLLAMA_API_KEY.",
     details: {
       providers,
       count: available.length,
-      multiKeyRotation: true,
     },
   };
 }
 
 function checkDeployment() {
-  const hasVercel = !!process.env.VERCEL_TOKEN;
-  const hasGitHub = !!process.env.GITHUB_TOKEN;
+  const hasRender = !!process.env.RENDER_API_KEY;
+  const hasGitHub = !!process.env.GITHUB_TOKEN || !!process.env.GITHUB_ACCESS_TOKEN;
 
   return {
     name: "Deployment & Export",
-    pass: hasVercel || hasGitHub,
+    pass: hasRender || hasGitHub,
     message: [
-      hasVercel ? "Vercel deployment configured" : "Vercel not configured",
+      hasRender ? "Render deployment configured" : "Render not configured",
       hasGitHub ? "GitHub export configured" : "GitHub not configured",
     ].join(", "),
-    details: { vercel: hasVercel, github: hasGitHub },
+    details: { render: hasRender, github: hasGitHub },
   };
 }
 
 function checkIntegrations() {
   const integrations = {
     stripe: !!process.env.STRIPE_SECRET_KEY,
-    e2b: !!process.env.E2B_API_KEY,
+    renderSandbox: !!process.env.RENDER_API_KEY,
     discord: !!process.env.DISCORD_TOKEN,
     slack: !!process.env.SLACK_TOKEN,
   };

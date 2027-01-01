@@ -73,17 +73,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return apiError(ErrorCode.INSUFFICIENT_CREDITS);
     }
 
-    // Dispatch to Railway (fire and forget)
-    const railwayUrl = process.env.RAILWAY_PIPELINE_URL ?? process.env.RAILWAY_BACKEND_URL;
-    const railwaySecret = process.env.RAILWAY_SECRET ?? process.env.RAILWAY_INTERNAL_SECRET ?? process.env.WORKER_SHARED_SECRET;
-    if (railwayUrl && railwaySecret) {
-      fetch(`${railwayUrl}/pipeline/execute`, {
+    // Dispatch to the Render worker (fire and forget)
+    const workerUrl = process.env.RENDER_WORKER_URL ?? process.env.RENDER_PIPELINE_URL ?? process.env.RENDER_BACKEND_URL;
+    const workerSecret = process.env.RENDER_SECRET ?? process.env.RENDER_INTERNAL_SECRET ?? process.env.WORKER_SHARED_SECRET;
+    if (workerUrl && workerSecret) {
+      fetch(`${workerUrl.replace(/\/+$/, '')}/pipeline/execute`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${railwaySecret}` },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${workerSecret}` },
         body: JSON.stringify({ jobId: job.id, userId: user.id, spec }),
       }).catch((err) => {
         Sentry.captureException(err, { extra: { jobId: job.id } });
-        console.error('[pipeline/start] Railway dispatch failed:', err);
+        console.error('[pipeline/start] Render worker dispatch failed:', err);
       });
     }
 

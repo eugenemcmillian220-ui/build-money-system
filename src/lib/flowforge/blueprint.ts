@@ -69,8 +69,8 @@ export const FLOWFORGE_BLUEPRINT = {
     database: "Supabase (PostgreSQL + RLS)",
     auth: "Supabase Auth with email-OTP",
     payments: "Stripe (Neural Credits)",
-    ai: "OpenCode Zen API",
-    deployment: "Vercel Edge Runtime",
+    ai: "Ollama Cloud API",
+    deployment: "Render",
   },
   routes: {
     pages: [
@@ -93,7 +93,7 @@ export const FLOWFORGE_BLUEPRINT = {
     ],
   },
   phase_mapping: {
-    "Phase 1-3 (Foundation)": "Component generation, SQL schema, Vercel deployment",
+    "Phase 1-3 (Foundation)": "Component generation, SQL schema, Render deployment",
     "Phase 4 (Sentinel)": "Security hardening on workflow execution, input sanitization",
     "Phase 5 (Growth Lab)": "Workflow marketplace for viral distribution",
     "Phase 6 (Revenue Engine)": "Dynamic credit pricing, monetization of shared workflows",

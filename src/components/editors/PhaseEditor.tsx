@@ -36,7 +36,7 @@ interface PhaseEditorProps {
 const PHASE_META: Record<number, { description: string; agentName: string }> = {
   1: { description: "Generates React components, layouts, and full app scaffolding from your spec.", agentName: "Developer Agent" },
   2: { description: "Designs and provisions the Supabase PostgreSQL schema with RLS policies.", agentName: "SQL Forge Agent" },
-  3: { description: "Deploys to Vercel with GitHub export and zero-config SSL.", agentName: "Deploy Agent" },
+  3: { description: "Deploys to Render with GitHub export and automatic SSL.", agentName: "Deploy Agent" },
   4: { description: "Hardens the app: CSRF, CSP, rate-limiting, path-traversal defences.", agentName: "Sentinel Agent" },
   5: { description: "Builds market presence, SEO metadata, and growth channels.", agentName: "Growth Agent" },
   6: { description: "Optimizes revenue, pricing, and churn prediction models.", agentName: "Revenue Agent" },

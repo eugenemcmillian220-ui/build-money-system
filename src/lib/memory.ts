@@ -12,10 +12,10 @@ const store: Record<string, Project> = {};
 /**
  * @deprecated Use saveProjectDB from supabase/db.ts instead
  */
-export function saveProject(project: Omit<Project, "createdAt">): Project {
+export function saveProject(project: Omit<Project, "createdAt"> & { createdAt?: string }): Project {
   const newProject: Project = {
     ...project,
-    createdAt: new Date().toISOString(),
+    createdAt: project.createdAt ?? new Date().toISOString(),
   };
   store[project.id] = newProject;
   return newProject;

@@ -15,8 +15,13 @@ const MANIFEST_STAGE_TIMEOUT_MS = 65_000;
 const MANIFEST_STAGE_MAX_RETRIES = 3;
 const MANIFEST_STAGE_RETRY_BASE_MS = 500;
 
-function getRailwayWorkerBaseUrl(): string | null {
-  const configured = process.env.WORKER_BASE_URL || process.env.RAILWAY_BACKEND_URL || process.env.RAILWAY_PUBLIC_DOMAIN;
+function getWorkerBaseUrl(): string | null {
+  const configured =
+    process.env.RENDER_WORKER_URL ||
+    process.env.WORKER_BASE_URL ||
+    process.env.RENDER_BACKEND_URL ||
+    process.env.RAILWAY_BACKEND_URL ||
+    process.env.RAILWAY_PUBLIC_DOMAIN;
   if (!configured) return null;
 
   const trimmed = configured.trim().replace(/\/+$/, "");
@@ -67,10 +72,10 @@ async function runStageDirectly(stage: StageName, jobId: string, baseUrl: string
 }
 
 async function dispatchStageFetch(baseUrl: string, stage: StageName, jobId: string, workerSecret: string): Promise<Response> {
-  const railwayWorkerBaseUrl = getRailwayWorkerBaseUrl();
+  const workerBaseUrl = getWorkerBaseUrl();
 
-  if (railwayWorkerBaseUrl) {
-    return fetch(`${railwayWorkerBaseUrl}/run-manifest`, {
+  if (workerBaseUrl) {
+    return fetch(`${workerBaseUrl}/run-manifest`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -137,9 +142,9 @@ export function triggerStage(
         return;
       }
 
-      const workerBaseUrl = getRailwayWorkerBaseUrl();
+      const workerBaseUrl = getWorkerBaseUrl();
       if (workerBaseUrl) {
-        console.info(`[manifest/chain] dispatching ${stage} for job ${jobId} to Railway worker ${workerBaseUrl}`);
+        console.info(`[manifest/chain] dispatching ${stage} for job ${jobId} to Render worker ${workerBaseUrl}`);
       }
 
       const res = await withStageTimeout(

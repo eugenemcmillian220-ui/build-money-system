@@ -9,14 +9,6 @@ export const runtime = "nodejs";
  * Check environment variable configuration (safe exposure only - no key values)
  */
 export async function GET(): Promise<Response> {
-  const countKeys = (envVar: string | undefined): number => {
-    if (!envVar) return 0;
-    return envVar
-      .split(/[\n,]+/)
-      .map((k) => k.trim())
-      .filter(Boolean).length;
-  };
-
   const envStatus = {
     supabase: {
       url: { configured: !!process.env.NEXT_PUBLIC_SUPABASE_URL },
@@ -24,20 +16,18 @@ export async function GET(): Promise<Response> {
       serviceRole: { configured: !!process.env.SUPABASE_SERVICE_ROLE_KEY },
     },
     aiProviders: {
-      "opencode-zen": {
-        configured: keyManager.isConfigured("opencode-zen"),
-        keyCount:
-          countKeys(process.env.OPENCODE_ZEN_API_KEYS) ||
-          countKeys(process.env.OPENCODE_ZEN_API_KEY),
+      ollama: {
+        configured: keyManager.isConfigured("ollama"),
+        baseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com/v1",
       },
     },
     deployment: {
-      vercel: { configured: !!process.env.VERCEL_TOKEN },
-      github: { configured: !!process.env.GITHUB_TOKEN },
+      render: { configured: !!process.env.RENDER_API_KEY },
+      github: { configured: !!process.env.GITHUB_TOKEN || !!process.env.GITHUB_ACCESS_TOKEN },
     },
     services: {
+      renderSandbox: { configured: !!process.env.RENDER_API_KEY },
       stripe: { configured: !!process.env.STRIPE_SECRET_KEY },
-      e2b: { configured: !!process.env.E2B_API_KEY },
       cron: { configured: !!process.env.CRON_SECRET },
       admin: { configured: !!process.env.ADMIN_API_KEYS },
     },
@@ -50,14 +40,14 @@ export async function GET(): Promise<Response> {
     },
   };
 
-  const aiConfigured = envStatus.aiProviders["opencode-zen"].configured;
+  const aiConfigured = envStatus.aiProviders.ollama.configured;
 
   return NextResponse.json({
     ...envStatus,
     ready: aiConfigured,
     message: aiConfigured
-      ? `OpenCode Zen configured with ${envStatus.aiProviders["opencode-zen"].keyCount} key(s).`
-      : "OpenCode Zen not configured. Set OPENCODE_ZEN_API_KEY or OPENCODE_ZEN_API_KEYS.",
+      ? "Ollama Cloud configured."
+      : "Ollama Cloud not configured. Set OLLAMA_API_KEY.",
     note: "Only configuration status is exposed. Actual key values are never returned.",
   });
 }

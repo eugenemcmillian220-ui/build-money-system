@@ -37,7 +37,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       const result = await autoDeployer.deployWithMonitoring(async () => {
         return {
           id: `deploy-${Date.now()}`,
-          url: `https://generated-${Date.now()}.vercel.app`,
+          url: `https://generated-${Date.now()}.onrender.com`,
         };
       });
 

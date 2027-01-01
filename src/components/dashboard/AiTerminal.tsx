@@ -86,7 +86,7 @@ export default function AiTerminal({ onManifest }: AiTerminalProps) {
   const [mode, setMode]         = useState<"elite" | "universal" | "nano">("universal");
   const [protocol]              = useState("Sovereign-Forge-v1");
   const [builderType, setBuilderType] = useState<"automated" | "granular">("automated");
-  const [deployTarget, setDeployTarget] = useState<"vercel" | "railway">("vercel");
+  const [deployTarget, setDeployTarget] = useState<"render" | "railway">("render");
   const [phaseDirectives, setPhaseDirectives] = useState("");
   const [appDirectives, setAppDirectives] = useState("");
   const [showModeSelector, setShowModeSelector] = useState(false);
@@ -248,7 +248,7 @@ export default function AiTerminal({ onManifest }: AiTerminalProps) {
       addLine("system", "┌─ Build Configuration ────────────────────────────────────┐");
       addLine("output", `  Mode:      ${mode.toUpperCase()} (${mode === "elite" ? "full production stack" : mode === "nano" ? "minimal MVP" : "standard app"})`);
       addLine("output", `  Builder:   ${builderType === "automated" ? "Automated Builder" : "Granular Architect"}`);
-      addLine("output", `  Runtime:   ${deployTarget === "vercel" ? "Vercel UI/API + Railway workers" : "Railway deployment"}`);
+      addLine("output", `  Runtime:   ${deployTarget === "render" ? "Render web app + Render worker" : "Render worker deployment"}`);
       addLine("output", "  Data/Auth: Supabase");
       addLine("output", `  Protocol:  ${protocol}`);
       addLine("output", `  Agents:    25/25 online (all tiers unlocked)`);
@@ -409,12 +409,12 @@ export default function AiTerminal({ onManifest }: AiTerminalProps) {
     }
 
     const modeMatch    = manifestPrompt.match(/--mode\s+(elite|universal|nano)/i);
-    const targetMatch  = manifestPrompt.match(/--target\s+(vercel|railway)/i);
+    const targetMatch  = manifestPrompt.match(/--target\s+(render|railway)/i);
     const protoMatch   = manifestPrompt.match(/--proto\s+(\S+)/i);
     const builderMatch = manifestPrompt.match(/--builder\s+(automated|granular)/i);
 
     const finalMode    = modeMatch    ? (modeMatch[1].toLowerCase() as "elite" | "universal" | "nano") : mode;
-    const finalTarget  = targetMatch  ? (targetMatch[1].toLowerCase() as "vercel" | "railway") : deployTarget;
+    const finalTarget  = targetMatch  ? (targetMatch[1].toLowerCase() as "render" | "railway") : deployTarget;
     const finalProto   = protoMatch   ? protoMatch[1] : protocol;
     const finalBuilder = builderMatch ? (builderMatch[1].toLowerCase() as "automated" | "granular") : builderType;
     const cleanPrompt  = manifestPrompt
@@ -572,8 +572,8 @@ export default function AiTerminal({ onManifest }: AiTerminalProps) {
 
       <div className="px-4 py-2 border-t border-white/10 bg-black/20 space-y-2">
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={() => setDeployTarget("vercel")} className={`text-[9px] font-black uppercase tracking-widest rounded-md px-2 py-1.5 border flex items-center justify-center gap-1 ${deployTarget === "vercel" ? "border-blue-400/50 bg-blue-500/10 text-blue-300" : "border-white/10 bg-white/5 text-white/50"}`}><Cloud size={10} />Vercel</button>
-          <button type="button" onClick={() => setDeployTarget("railway")} className={`text-[9px] font-black uppercase tracking-widest rounded-md px-2 py-1.5 border flex items-center justify-center gap-1 ${deployTarget === "railway" ? "border-purple-400/50 bg-purple-500/10 text-purple-300" : "border-white/10 bg-white/5 text-white/50"}`}><Cloud size={10} />Railway</button>
+          <button type="button" onClick={() => setDeployTarget("render")} className={`text-[9px] font-black uppercase tracking-widest rounded-md px-2 py-1.5 border flex items-center justify-center gap-1 ${deployTarget === "render" ? "border-blue-400/50 bg-blue-500/10 text-blue-300" : "border-white/10 bg-white/5 text-white/50"}`}><Cloud size={10} />Render</button>
+          <button type="button" onClick={() => setDeployTarget("railway")} className={`text-[9px] font-black uppercase tracking-widest rounded-md px-2 py-1.5 border flex items-center justify-center gap-1 ${deployTarget === "railway" ? "border-purple-400/50 bg-purple-500/10 text-purple-300" : "border-white/10 bg-white/5 text-white/50"}`}><Cloud size={10} />Render Sandbox</button>
         </div>
         <div className="rounded-md border border-white/10 bg-white/5 p-2">
           <p className="text-[9px] font-black uppercase tracking-widest text-white/40 mb-1 flex items-center gap-1"><Database size={10} />Supabase editor directives</p>

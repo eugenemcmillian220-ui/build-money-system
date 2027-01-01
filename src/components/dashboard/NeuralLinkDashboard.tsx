@@ -157,9 +157,9 @@ export function NeuralLinkDashboard() {
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[
-            { region: "us-east-1", status: "Healthy", provider: "Vercel", latency: "12ms" },
-            { region: "eu-central-1", status: "Healthy", provider: "Vercel", latency: "42ms" },
-            { region: "ap-southeast-1", status: "Healthy", provider: "Vercel", latency: "84ms" },
+            { region: "oregon", status: "Healthy", provider: "Render", latency: "12ms" },
+            { region: "ohio", status: "Healthy", provider: "Render", latency: "42ms" },
+            { region: "virginia", status: "Healthy", provider: "Render", latency: "84ms" },
           ].map((r) => (
             <div key={r.region} className="p-5 bg-zinc-900 rounded-2xl border border-zinc-800 flex items-center justify-between group hover:border-zinc-700 transition-all">
               <div>

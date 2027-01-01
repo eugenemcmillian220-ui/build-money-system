@@ -87,8 +87,9 @@ function log(level: LogLevel, message: string, context?: Record<string, unknown>
 
     // Add service context
     entry.service = "sovereign-forge-os";
-    if (process.env.VERCEL_GIT_COMMIT_SHA) {
-      entry.version = process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 7);
+    const commitSha = process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA;
+    if (commitSha) {
+      entry.version = commitSha.slice(0, 7);
     }
 
     const output = JSON.stringify(entry);

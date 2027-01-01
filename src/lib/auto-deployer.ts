@@ -1,9 +1,10 @@
 /**
  * Auto-Deployer Module - Phase 7 Upgrade
- * Real deployment monitoring via Vercel API (replaces Math.random() simulation)
+ * Real deployment monitoring via Render API (replaces Math.random() simulation)
  */
 
 import { diagnoseAndHeal } from "./sre";
+import { mapRenderStatus } from "./deploy";
 
 export interface DeploymentHealth {
   deploymentId: string;
@@ -33,6 +34,8 @@ export interface DeploymentMetrics {
   currentHealth: DeploymentHealth[];
   autoHealsExecuted: AutoHealAction[];
 }
+
+const RENDER_API_BASE = "https://api.render.com/v1";
 
 class AutoDeployer {
   private deployments: Map<string, DeploymentHealth> = new Map();
@@ -75,49 +78,50 @@ class AutoDeployer {
   }
 
   /**
-   * Real health check via Vercel API (replaces Math.random())
-   * Falls back to stored state if VERCEL_TOKEN not configured
+   * Real health check via Render API (replaces Math.random())
+   * Deployment IDs have the format "<serviceId>:<deployId>".
+   * Falls back to stored state if RENDER_API_KEY is not configured.
    */
   async checkHealth(deploymentId: string): Promise<DeploymentHealth> {
     const existingHealth = this.deployments.get(deploymentId);
-    const vercelToken = process.env.VERCEL_TOKEN;
+    const renderToken = process.env.RENDER_API_KEY;
+    const [serviceId, deployId] = deploymentId.split(":");
 
-    if (vercelToken && deploymentId.startsWith("dpl_")) {
+    if (renderToken && serviceId && deployId) {
       try {
         const response = await fetch(
-          `https://api.vercel.com/v13/deployments/${deploymentId}`,
+          `${RENDER_API_BASE}/services/${serviceId}/deploys/${deployId}`,
           {
-            headers: { Authorization: `Bearer ${vercelToken}` },
+            headers: { Authorization: `Bearer ${renderToken}` },
             signal: AbortSignal.timeout(5000),
           }
         );
 
         if (response.ok) {
-          const data = await response.json() as {
-            readyState: string;
-            url: string;
-            createdAt: number;
+          const data = (await response.json()) as {
+            status?: string;
+            createdAt?: string;
           };
+          const renderStatus = data.status || "unknown";
+          const mapped = mapRenderStatus(renderStatus);
 
-          const vercelStateMap: Record<string, DeploymentHealth["status"]> = {
-            READY: "healthy",
-            ERROR: "unhealthy",
-            CANCELED: "unhealthy",
-            BUILDING: "degraded",
-            QUEUED: "degraded",
-            INITIALIZING: "degraded",
+          const statusMap: Record<string, DeploymentHealth["status"]> = {
+            ready: "healthy",
+            error: "unhealthy",
+            cancelled: "unhealthy",
+            building: "degraded",
+            pending: "degraded",
           };
+          const status = statusMap[mapped] ?? "unknown";
 
-          const status = vercelStateMap[data.readyState] ?? "unknown";
-          const responseTime = await this.measureResponseTime(
-            `https://${data.url}`
-          );
+          const url = existingHealth?.url;
+          const responseTime = url ? await this.measureResponseTime(url) : -1;
 
           const health: DeploymentHealth = {
             deploymentId,
             status,
-            vercelState: data.readyState,
-            url: `https://${data.url}`,
+            vercelState: renderStatus,
+            url,
             uptime: (existingHealth?.uptime ?? 0) + 1,
             errorRate: status === "unhealthy" ? 100 : status === "degraded" ? 30 : 0,
             responseTime,
@@ -132,7 +136,7 @@ class AutoDeployer {
       }
     }
 
-    // No Vercel token or API error — return stored state or unknown
+    // No Render token or API error — return stored state or unknown
     if (!existingHealth) {
       throw new Error(`Deployment ${deploymentId} not found`);
     }
@@ -167,7 +171,7 @@ class AutoDeployer {
 
     try {
       const healedProject = await diagnoseAndHeal(projectId, errorLog);
-      
+
       const healAction: AutoHealAction = {
         action: "redeploy",
         reason: `Autonomous SRE Remediation for ${projectId}`,
@@ -208,7 +212,7 @@ class AutoDeployer {
       } else {
         action = "alert";
         reason = `Unhealthy state detected (${health.vercelState ?? "unknown"}) — manual intervention recommended`;
-        details = `Response time: ${health.responseTime}ms. Check Vercel dashboard for build logs.`;
+        details = `Response time: ${health.responseTime}ms. Check Render dashboard for build logs.`;
       }
     } else if (health.status === "degraded") {
       if (health.responseTime > 2000) {

@@ -5,24 +5,34 @@
 -- =============================================================================
 
 -- Workflow status
-CREATE TYPE IF NOT EXISTS workflow_status AS ENUM (
-  'draft', 'active', 'paused', 'archived', 'error'
-);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'workflow_status') THEN
+    CREATE TYPE workflow_status AS ENUM ('draft', 'active', 'paused', 'archived', 'error');
+  END IF;
+END $$;
 
 -- Execution status
-CREATE TYPE IF NOT EXISTS execution_status AS ENUM (
-  'queued', 'running', 'completed', 'failed', 'cancelled', 'timeout'
-);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'execution_status') THEN
+    CREATE TYPE execution_status AS ENUM ('queued', 'running', 'completed', 'failed', 'cancelled', 'timeout');
+  END IF;
+END $$;
 
 -- Permission levels
-CREATE TYPE IF NOT EXISTS permission_level AS ENUM (
-  'viewer', 'editor', 'admin', 'owner'
-);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'permission_level') THEN
+    CREATE TYPE permission_level AS ENUM ('viewer', 'editor', 'admin', 'owner');
+  END IF;
+END $$;
 
 -- Governance proposal status
-CREATE TYPE IF NOT EXISTS proposal_status AS ENUM (
-  'active', 'passed', 'rejected', 'executed'
-);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'proposal_status') THEN
+    CREATE TYPE proposal_status AS ENUM ('active', 'passed', 'rejected', 'executed');
+  END IF;
+END $$;
+
+ALTER TABLE org_members ADD COLUMN IF NOT EXISTS permission permission_level DEFAULT 'viewer';
 
 -- =============================================================================
 -- FLOWFORGE WORKFLOWS

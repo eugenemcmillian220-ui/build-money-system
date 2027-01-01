@@ -94,33 +94,31 @@ $$;
 DROP POLICY IF EXISTS "Allow all" ON projects;
 
 -- Proper per-org policies
-CREATE POLICY IF NOT EXISTS "Users can view own org projects" ON projects
+DROP POLICY IF EXISTS "Users can view own org projects" ON projects;
+CREATE POLICY "Users can view own org projects" ON projects
   FOR SELECT USING (
     org_id IN (SELECT om.org_id FROM org_members om WHERE om.user_id = auth.uid())
   );
 
-CREATE POLICY IF NOT EXISTS "Users can insert own org projects" ON projects
+DROP POLICY IF EXISTS "Users can insert own org projects" ON projects;
+CREATE POLICY "Users can insert own org projects" ON projects
   FOR INSERT WITH CHECK (
     org_id IN (SELECT om.org_id FROM org_members om WHERE om.user_id = auth.uid())
   );
 
-CREATE POLICY IF NOT EXISTS "Users can update own org projects" ON projects
+DROP POLICY IF EXISTS "Users can update own org projects" ON projects;
+CREATE POLICY "Users can update own org projects" ON projects
   FOR UPDATE USING (
     org_id IN (SELECT om.org_id FROM org_members om WHERE om.user_id = auth.uid())
   );
 
-CREATE POLICY IF NOT EXISTS "Users can delete own org projects" ON projects
+DROP POLICY IF EXISTS "Users can delete own org projects" ON projects;
+CREATE POLICY "Users can delete own org projects" ON projects
   FOR DELETE USING (
     org_id IN (SELECT om.org_id FROM org_members om WHERE om.user_id = auth.uid())
   );
 
--- 6. Add unique constraint to prevent double monthly grants
-ALTER TABLE credit_transactions
-  ADD CONSTRAINT unique_monthly_grant
-  UNIQUE (org_id, type, date_trunc('month', created_at))
+-- 6. Unique index to prevent double monthly grants
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_monthly_grant
+  ON credit_transactions (org_id, type, date_trunc('month', created_at AT TIME ZONE 'UTC'))
   WHERE type = 'subscription_grant';
--- Note: If the above partial unique constraint syntax doesn't work in your Postgres version,
--- create a unique index instead:
--- CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_monthly_grant
---   ON credit_transactions (org_id, type, date_trunc('month', created_at))
---   WHERE type = 'subscription_grant';

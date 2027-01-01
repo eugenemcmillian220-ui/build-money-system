@@ -1,12 +1,7 @@
-// Legacy providers (Groq/Gemini/OpenAI/OpenRouter) have been fully removed.
 // src/lib/providers.ts
-// Verified against live API — May 2026
+// AI provider registry: Ollama Cloud (OpenAI-compatible API).
 
-export type ProviderID =
-  | "opencode-zen"
-  | "opencode-go"
-  | "github-models"
-  | "huggingface";
+export type ProviderID = "ollama";
 
 export type FormatType = "openai" | "anthropic";
 
@@ -18,137 +13,56 @@ export interface ProviderConfig {
   defaultHeaders?: Record<string, string>;
 }
 
+export function getOllamaBaseUrl(): string {
+  return (process.env.OLLAMA_BASE_URL || "https://ollama.com/v1").trim().replace(/\/+$/, "");
+}
+
 // ── Provider registry ─────────────────────────────────────────
 export const PROVIDERS: Record<ProviderID, ProviderConfig> = {
-  // Primary: OpenCode Go tier
-  "opencode-go": {
-    id: "opencode-go",
-    baseURL: "https://opencode.ai/zen/go/v1",
-    apiKeyEnvVar: "OPENCODE_GO_API_KEY",
-    format: "openai",
-  },
-  // Secondary: OpenCode Zen (pay-as-you-go + free models)
-  "opencode-zen": {
-    id: "opencode-zen",
-    baseURL: "https://opencode.ai/zen/v1",
-    apiKeyEnvVar: "OPENCODE_ZEN_API_KEY",
-    format: "openai",
-  },
-  // Tertiary: GitHub Models — verified live May 2026
-  "github-models": {
-    id: "github-models",
-    baseURL: "https://models.inference.ai.azure.com",
-    apiKeyEnvVar: "GITHUB_TOKEN",
-    format: "openai",
-  },
-  // Fallback: Hugging Face
-  "huggingface": {
-    id: "huggingface",
-    baseURL: "https://router.huggingface.co/v1",
-    apiKeyEnvVar: "HF_TOKEN",
+  ollama: {
+    id: "ollama",
+    baseURL: "https://ollama.com/v1",
+    apiKeyEnvVar: "OLLAMA_API_KEY",
     format: "openai",
   },
 };
 
-// ── OpenCode Go tier models ────────────────────────────────────
-// Source: https://opencode.ai/zen/go — verified May 2026
-// Use bare model IDs — NO opencode-go/ prefix in API calls
-export const ZEN_GO_OPENAI_MODELS = [
-  "qwen3.5-plus",    // Fast, reliable — primary workhorse
-  "qwen3.6-plus",    // Upgraded Qwen
-  "deepseek-v4-pro", // Best for codegen
-  "kimi-k2.5",       // Long context
-  "kimi-k2.6",       // Latest Kimi
-  "glm-5",           // GLM series
-  "glm-5.1",
-  "mimo-v2.5",       // MiMo reasoning
-  "mimo-v2.5-pro",
-  "hy3-preview",     // Hunyuan
+// ── Ollama Cloud model catalogue ───────────────────────────────
+// Verified live against https://ollama.com/v1/models
+export const OLLAMA_MODELS = [
+  "deepseek-v4.1-flash",
+  "kimi-k2.7-code",
+  "kimi-k3.1-pro",
+  "glm-5.3-flash",
+  "gpt-oss:20b",
+  "mistral-large-4",
+  "gemma4:31b",
 ] as const;
 
-export const ZEN_GO_ANTHROPIC_MODELS = [
-  // These two ONLY — use /messages endpoint
-  "minimax-m2.5",
-  "minimax-m2.7",
-] as const;
-
-// ── OpenCode Zen free models ──────────────────────────────────
-export const ZEN_FREE_MODELS = [
-  "gpt-5-nano",
-  "big-pickle",
-  "minimax-m2.5-free",
-  "hy3-preview-free",
-  "ling-2.6-flash-free",
-  "trinity-large-preview-free",
-  "nemotron-3-super-free",
-] as const;
-
-// ── GitHub Models — verified live May 2026 ────────────────────
-export const GITHUB_MODELS = [
-  // OpenAI
-  "gpt-4o",                        // Flagship — best quality
-  "gpt-4o-mini",                   // Fast + cheap
-  // Meta Llama
-  "Meta-Llama-3.1-405B-Instruct",  // Largest open model
-  "Llama-3.3-70B-Instruct",        // Best quality/speed tradeoff
-  "Meta-Llama-3.1-8B-Instruct",    // Ultra fast
-  // Microsoft Phi
-  "Phi-4",                         // Strong reasoning
-  "Phi-4-multimodal-instruct",     // Vision capable
-  // DeepSeek
-  "DeepSeek-R1",                   // Reasoning/thinking model
-  "DeepSeek-V3-0324",              // Latest DeepSeek
-  // Cohere
-  "Cohere-command-a",              // Enterprise-grade
-] as const;
-
-// ── Hugging Face models ────────────────────────────────────────
-export const HF_MODELS = [
-  "deepseek-ai/DeepSeek-V3-0324",
-  "meta-llama/Llama-3.3-70B-Instruct",
-  "Qwen/Qwen2.5-Coder-32B-Instruct",
-  "Qwen/Qwen2.5-72B-Instruct",
-  "mistralai/Mistral-7B-Instruct-v0.3",
-] as const;
+export const FALLBACK_MODELS: string[] = [...OLLAMA_MODELS];
 
 // ── Stage → model assignments ──────────────────────────────────
-// Optimized per-stage: fast models for planning, powerful for codegen
-export const STAGE_MODEL_MAP: Record<string, {
-  provider: ProviderID;
-  model: string;
-}> = {
-  // Planning stages — fast + smart
-  "plan-outline":         { provider: "opencode-go", model: "qwen3.5-plus" },
-  "plan-details":         { provider: "opencode-go", model: "qwen3.5-plus" },
-  "detailing-components": { provider: "opencode-go", model: "qwen3.5-plus" },
-  "planSpecDetails":      { provider: "opencode-go", model: "qwen3.5-plus" },
-  "outline":              { provider: "opencode-go", model: "qwen3.5-plus" },
-  "quick":                { provider: "opencode-go", model: "qwen3.5-plus" },
-  // Codegen — use deepseek-v4-pro (best for code)
-  "codegen":              { provider: "opencode-go", model: "deepseek-v4-pro" },
-  // Default
-  "default":              { provider: "opencode-go", model: "qwen3.5-plus" },
+// Planning uses the fast model, codegen uses the code model,
+// polish and analysis use the long-context reasoning model.
+export const STAGE_MODEL_MAP: Record<string, { provider: ProviderID; model: string }> = {
+  "plan-outline":         { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "plan-details":         { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "detailing-components": { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "planSpecDetails":      { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "outline":              { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "quick":                { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "codegen":              { provider: "ollama", model: "kimi-k2.7-code" },
+  "polish":               { provider: "ollama", model: "kimi-k3.1-pro" },
+  "analyze":              { provider: "ollama", model: "kimi-k3.1-pro" },
+  "default":              { provider: "ollama", model: "deepseek-v4.1-flash" },
 };
 
 // ── Helpers ────────────────────────────────────────────────────
 
-/** All Go models (both openai and anthropic format) */
-export const ZEN_GO_ALL_MODELS = [
-  ...ZEN_GO_OPENAI_MODELS,
-  ...ZEN_GO_ANTHROPIC_MODELS,
-] as const;
-
-/** Check if a model uses the anthropic format (MiniMax only) */
-export function isAnthropicModel(model: string): boolean {
-  return (ZEN_GO_ANTHROPIC_MODELS as readonly string[]).includes(model);
-}
-
-/** Get the provider endpoint path based on format */
 export function getEndpointPath(format: FormatType): string {
   return format === "openai" ? "/chat/completions" : "/messages";
 }
 
-/** Parse response based on format */
 export function extractResponseContent(
   data: Record<string, unknown>,
   format: FormatType,

@@ -587,6 +587,7 @@ export async function runGenerateBuildFixStage(jobId: string, _baseUrl: string):
       files,
       description: projectDesc,
       prompt: row.prompt,
+      userId: row.user_id ?? undefined,
       orgId: row.org_id ?? undefined,
       createdAt: new Date().toISOString(),
       manifest: {
@@ -1066,6 +1067,7 @@ export async function runPersistStage(jobId: string, _baseUrl: string): Promise<
       name: projectName,
       description: projectDesc,
       files,
+      userId: row.user_id ?? undefined,
       orgId: row.org_id ?? undefined,
       prompt: row.prompt,
       metadata: usedFallback ? { specSource: "template_fallback" } : undefined,

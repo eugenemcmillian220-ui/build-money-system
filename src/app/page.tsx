@@ -31,7 +31,7 @@ const FEATURES = [
   {
     icon: "🚀",
     title: "One-Click Deploy",
-    desc: "Auto-deploy to Vercel with GitHub export and zero-config SSL + Edge caching.",
+    desc: "Auto-deploy to Render with GitHub export and automatic SSL.",
   },
   {
     icon: "🧠",
@@ -73,7 +73,7 @@ const FEATURES = [
 const PHASES = [
   { num: "01", name: "Generate", desc: "Components & full apps" },
   { num: "02", name: "Persist", desc: "Supabase schema" },
-  { num: "03", name: "Deploy", desc: "Vercel + GitHub" },
+  { num: "03", name: "Deploy", desc: "Render + GitHub" },
   { num: "04", name: "Secure", desc: "Sentinel hardening" },
   { num: "05", name: "Grow", desc: "Market presence" },
   { num: "06", name: "Optimize", desc: "Revenue & churn" },
@@ -112,7 +112,7 @@ const HOW_IT_WORKS = [
   {
     step: "03",
     title: "Ship & scale",
-    body: "One-click deploy to Vercel, auto-billing via Stripe, live telemetry in the Sovereign Pulse dashboard.",
+    body: "One-click deploy to Render, auto-billing via Stripe, live telemetry in the Sovereign Pulse dashboard.",
   },
 ];
 
@@ -200,7 +200,7 @@ export default function LandingPage() {
         </div>
 
         <p className="mt-5 text-xs text-muted-foreground/60 uppercase tracking-[0.2em] font-black">
-          Production-Hardened · Stripe + Supabase + Vercel · 25 Phases Live
+          Production-Hardened · Stripe + Supabase + Render · 25 Phases Live
         </p>
 
         {/* Stats row */}

@@ -9,16 +9,17 @@ import {
 } from "./types";
 import {
   isDatabaseAvailable,
-  saveProjectDB,
-  loadProjectDB,
-  listProjectsDB,
   updateProjectStatus,
 } from "./supabase/db";
-import { saveProject, loadProject, getAllProjects } from "./memory";
-import { createVercelDeploy, isVercelAvailable } from "./deploy";
+import {
+  loadProjectById,
+  listProjects,
+  saveProjectRecord,
+} from "./project-store";
+import { createRenderDeploy, isRenderAvailable, isVercelAvailable } from "./deploy";
 import { exportToGitHub as exportToGitHubRepo, isGitHubAvailable } from "./github";
 
-export { isDatabaseAvailable, isVercelAvailable, isGitHubAvailable, updateProjectStatus };
+export { isDatabaseAvailable, isRenderAvailable, isVercelAvailable, isGitHubAvailable, updateProjectStatus };
 
 export class AgentError extends Error {
   constructor(
@@ -113,18 +114,23 @@ export class AppBuildAgent {
     });
   }
 
-  async deployToVercel(projectId: string): Promise<DeploymentInfo | null> {
-    if (!isVercelAvailable()) throw new AgentError("Vercel integration not configured");
+  async deployToRender(projectId: string): Promise<DeploymentInfo | null> {
+    if (!isRenderAvailable()) throw new AgentError("Render integration not configured");
 
     const project = await loadProjectFromStorage(projectId);
     if (!project) throw new AgentError(`Project ${projectId} not found`);
 
-    const result = await createVercelDeploy(projectId, project.files, project.description?.slice(0, 50));
+    const result = await createRenderDeploy(projectId, project.files, project.description?.slice(0, 50));
     if (!result.success || !result.deployment) throw new AgentError(result.error || "Deployment failed");
 
     project.deployment = result.deployment;
     await this.persistProject(project);
     return result.deployment;
+  }
+
+  /** @deprecated Use deployToRender */
+  async deployToVercel(projectId: string): Promise<DeploymentInfo | null> {
+    return this.deployToRender(projectId);
   }
 
   async exportToGitHub(projectId: string, repoName: string): Promise<{ repoUrl: string }> {
@@ -142,37 +148,14 @@ export class AppBuildAgent {
   }
 
   private async persistProject(project: Project): Promise<void> {
-    if (isDatabaseAvailable()) {
-      try {
-        await saveProjectDB(project);
-      } catch (e) {
-        console.error("[CRITICAL] Database persistence failed", e);
-        saveProject(project);
-      }
-    } else {
-      saveProject(project);
-    }
+    await saveProjectRecord(project);
   }
 }
 
 export async function loadProjectFromStorage(id: string): Promise<Project | null> {
-  if (isDatabaseAvailable()) {
-    try {
-      return await loadProjectDB(id);
-    } catch (e) {
-      console.error("Database load failed", e);
-    }
-  }
-  return loadProject(id) ?? null;
+  return loadProjectById(id);
 }
 
 export async function listProjectsFromStorage(): Promise<Project[]> {
-  if (isDatabaseAvailable()) {
-    try {
-      return await listProjectsDB();
-    } catch (e) {
-      console.error("Database list failed", e);
-    }
-  }
-  return getAllProjects();
+  return listProjects();
 }

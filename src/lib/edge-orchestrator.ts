@@ -2,7 +2,7 @@ import { supabaseAdmin } from "./supabase/db";
 
 export interface EdgeRegion {
   name: string;
-  provider: "vercel" | "cloudflare" | "fly";
+  provider: "render" | "cloudflare" | "fly";
   latency?: number;
 }
 
@@ -11,9 +11,9 @@ export interface EdgeRegion {
  */
 export class EdgeOrchestrator {
   private regions: EdgeRegion[] = [
-    { name: "us-east-1", provider: "vercel" },
-    { name: "eu-central-1", provider: "vercel" },
-    { name: "ap-southeast-1", provider: "vercel" },
+    { name: "oregon", provider: "render" },
+    { name: "ohio", provider: "render" },
+    { name: "virginia", provider: "render" },
   ];
 
   /**

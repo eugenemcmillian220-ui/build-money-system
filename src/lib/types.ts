@@ -87,7 +87,7 @@ export interface ManifestOptions extends Record<string, unknown> {
   theme?: string;
   primaryColor?: string;
   builderType?: "automated" | "granular";
-  deployTarget?: "vercel" | "railway";
+  deployTarget?: "render" | "railway";
   databaseProvider?: "supabase";
   phaseDirectives?: string;
   appDirectives?: string;
@@ -180,6 +180,7 @@ export interface Project extends GenerationResult {
   id: string;
   name?: string;
   createdAt: string;
+  userId?: string;
   orgId?: string;
   status?: ProjectStatus;
   deployment?: DeploymentInfo;
@@ -263,7 +264,7 @@ export interface AgentConfig {
 export const defaultAgentConfig: AgentConfig = {
   maxRetries: 3,
   retryDelay: 1000,
-  model: "big-pickle",
+  model: "deepseek-v4.1-flash",
   temperature: 0.7,
   maxTokens: 16384,
   enablePIIScanning: true,

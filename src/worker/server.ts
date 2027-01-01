@@ -288,7 +288,7 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, () => {
-  console.log(`🚂 Railway worker listening on :${PORT}`)
+  console.log(`Render worker listening on :${PORT}`)
 })
 
 function shutdown(signal: string) {

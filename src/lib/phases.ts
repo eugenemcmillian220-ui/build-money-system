@@ -52,7 +52,7 @@ export const SOVEREIGN_PHASES: Phase[] = [
     name: "Deployment Engine",
     mission: "Global Edge Provisioning",
     icon: Rocket,
-    features: ["One-click Vercel deploy", "GitHub repository export", "Auto-SSL & Edge Caching"],
+    features: ["One-click Render deploy", "GitHub repository export", "Automatic SSL"],
     tools: [
       { name: "Trigger Deploy", description: "Push your project to the live web.", action: "deploy", endpoint: "/api/deploy", method: "POST" }
     ],

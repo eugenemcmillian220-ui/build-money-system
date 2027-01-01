@@ -123,6 +123,7 @@ export class SwarmMesh {
     capability?: string;
     minTrust?: number;
     limit?: number;
+    offset?: number;
   }): Promise<FederationEmpire[]> {
     let query = supabaseAdmin
       .from("federation_empires")
@@ -132,7 +133,10 @@ export class SwarmMesh {
 
     if (params?.minTrust) query = query.gte("trust_score", params.minTrust);
     if (params?.capability) query = query.contains("capabilities", [params.capability]);
-    if (params?.limit) query = query.limit(params.limit);
+    if (params?.limit) {
+      const offset = params.offset ?? 0;
+      query = query.range(offset, offset + params.limit - 1);
+    }
 
     const { data, error } = await query;
     if (error) throw new Error(`Failed to fetch empires: ${error.message}`);
@@ -313,6 +317,7 @@ export class SwarmMesh {
     status?: TradeStatus;
     tradeType?: TradeType;
     limit?: number;
+    offset?: number;
   }): Promise<FederationTrade[]> {
     let query = supabaseAdmin
       .from("federation_trades")
@@ -326,7 +331,10 @@ export class SwarmMesh {
     }
     if (params?.status) query = query.eq("status", params.status);
     if (params?.tradeType) query = query.eq("trade_type", params.tradeType);
-    if (params?.limit) query = query.limit(params.limit);
+    if (params?.limit) {
+      const offset = params.offset ?? 0;
+      query = query.range(offset, offset + params.limit - 1);
+    }
 
     const { data, error } = await query;
     if (error) throw new Error(`Failed to fetch trades: ${error.message}`);
@@ -391,6 +399,7 @@ export class SwarmMesh {
     intelType?: IntelType;
     minConfidence?: number;
     limit?: number;
+    offset?: number;
   }): Promise<MeshIntelligence[]> {
     let query = supabaseAdmin
       .from("mesh_intelligence")
@@ -399,7 +408,10 @@ export class SwarmMesh {
 
     if (params?.intelType) query = query.eq("intel_type", params.intelType);
     if (params?.minConfidence) query = query.gte("confidence", params.minConfidence);
-    if (params?.limit) query = query.limit(params.limit);
+    if (params?.limit) {
+      const offset = params.offset ?? 0;
+      query = query.range(offset, offset + params.limit - 1);
+    }
 
     const { data, error } = await query;
     if (error) throw new Error(`Failed to fetch intelligence: ${error.message}`);

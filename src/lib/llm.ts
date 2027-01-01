@@ -158,7 +158,7 @@ export async function* streamLLM(
 }
 
 /**
- * Generates embeddings using OpenCode Zen AI
+ * Generates embeddings using Ollama Cloud
  */
 export async function generateEmbedding(text: string): Promise<number[]> {
   return aiEmbed(text);
@@ -190,7 +190,7 @@ Rules:
 - Include data-testid attributes on interactive elements for QA.
 - Server Components by default, 'use client' only for interactive components.
 - Server Actions for mutations, Zod for input validation.
-- AI Provider: OpenCode Zen API for any LLM features.
+- AI Provider: Ollama Cloud API (OpenAI-compatible) for any LLM features.
 - Include error.tsx and loading.tsx for each route segment.
 - Keep ALL descriptions under 15 words. No component details, schema, or file paths.
 - Return ONLY valid JSON — no markdown fences, no extra fields:
@@ -211,7 +211,7 @@ Rules:
         promptLength: prompt.length,
       });
       const content = await callLLM(messages, {
-        model: STAGE_PREFERRED_MODELS["plan-outline"] || "deepseek-v4-flash",
+        model: STAGE_PREFERRED_MODELS["plan-outline"] || process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
         temperature: 0.3,
         maxTokens: 2048,
         timeout: 55_000,
@@ -264,7 +264,7 @@ Rules: shadcn/ui, Tailwind v4, RLS, 5-12 files. Return ONLY JSON:
     { role: "user", content: `Prompt: ${prompt}\nDetails:` },
   ];
 
-  const preferredModel = STAGE_PREFERRED_MODELS["plan-details"] || "deepseek-v4-flash";
+  const preferredModel = STAGE_PREFERRED_MODELS["plan-details"] || process.env.OLLAMA_MODEL || "deepseek-v4.1-flash";
 
   let lastError: Error | null = null;
   const detailStart = Date.now();
@@ -364,6 +364,7 @@ Rules:
       });
       let content = "";
       for await (const chunk of streamLLM(messages, {
+        model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
         temperature: attempt === 1 ? 0.7 : 0.5,
         maxTokens: 8192,
         timeout: options.timeout ?? 55_000,
@@ -425,7 +426,12 @@ Fix rules (priority order):
     { role: "user", content: `Current Files:\n${filesList}${errorContext}\n\nReturn fixed files:` },
   ];
 
-  const content = await callLLM(messages, { temperature: 0.2, maxTokens: 8192, timeout: 55_000 });
+  const content = await callLLM(messages, {
+    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
+    temperature: 0.2,
+    maxTokens: 8192,
+    timeout: 55_000,
+  });
   const parsed = parseMultiFileJson(content);
   return parsed.files;
 }

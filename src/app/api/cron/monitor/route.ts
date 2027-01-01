@@ -1,21 +1,18 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { autoDeployer } from "@/lib/auto-deployer";
+import { isAuthorizedCron } from "@/lib/cron-auth";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
 /**
- * Cron: /api/cron/monitor — runs every 5 minutes via Vercel Cron
+ * Cron: /api/cron/monitor — runs every 5 minutes via Render Cron Job
  * Checks health of all tracked deployments and triggers auto-heal if needed
  */
 export async function GET(request: Request): Promise<Response> {
-  // Verify cron secret to prevent unauthorized calls
-  const authHeader = request.headers.get("authorization");
-  if (
-    process.env.CRON_SECRET &&
-    authHeader !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
+  // Verify cron secret to prevent unauthorized calls (fails closed if unset)
+  if (!isAuthorizedCron(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

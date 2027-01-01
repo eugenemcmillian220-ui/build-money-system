@@ -79,6 +79,11 @@ CREATE TABLE IF NOT EXISTS credit_transactions (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- credit_transactions may already exist from 001 with org-scoped columns.
+ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
+ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS balance_after INTEGER;
+ALTER TABLE credit_transactions ADD COLUMN IF NOT EXISTS job_id UUID REFERENCES pipeline_jobs(id) ON DELETE SET NULL;
+
 CREATE INDEX IF NOT EXISTS idx_credit_tx_user_id ON credit_transactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_credit_tx_created_at ON credit_transactions(created_at DESC);
 

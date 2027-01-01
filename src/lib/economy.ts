@@ -17,7 +17,7 @@ export interface Transaction {
  * Per-model cost rates (credits per token).
  * 
  * Pricing tiers:
- * - free:   0 credits (free-tier models on OpenCode Zen, GitHub, Hugging Face)
+ * - Ollama Cloud token usage is billed to the subscription (model rates optional here)
  * - micro:  0.000005 credits/token (~$0.01/1M tokens equivalent)
  * - small:  0.00001  credits/token (~$0.02/1M tokens)
  * - medium: 0.00005  credits/token (~$0.10/1M tokens)
@@ -27,29 +27,14 @@ export interface Transaction {
  * Update this table when adding new models to llm-router.ts FREE_MODELS.
  */
 const MODEL_COST_TABLE: Record<string, number> = {
-  // === OpenCode Zen Free-Tier ===
-  "big-pickle": 0,
-  "minimax-m2.5-free": 0,
-  "gpt-5-nano": 0,
-  "nemotron-3-super-free": 0,
-  "hy3-preview-free": 0,
-  "ling-2.6-flash-free": 0,
-  "trinity-large-preview-free": 0,
-  // === OpenCode Zen Go-Tier (openai-compatible) ===
-  "glm-5": 0.0000022,
-  "glm-5.1": 0.0000022,
-  "kimi-k2.5": 0.00003,
-  "kimi-k2.6": 0.00003,
-  "deepseek-v4-pro": 0.000003,
-  "deepseek-v4-flash": 0.0000003,
-  "mimo-v2.5": 0.0000015,
-  "mimo-v2.5-pro": 0.000003,
-  "qwen3.5-plus": 0.0000015,
-  "qwen3.6-plus": 0.0000015,
-  "hy3-preview": 0.0000015,
-  // === OpenCode Zen Go-Tier (anthropic-compatible — MiniMax only) ===
-  "minimax-m2.5": 0.0000012,
-  "minimax-m2.7": 0.0000015,
+  // === Ollama Cloud models ===
+  "deepseek-v4.1-flash": 0.0000003,
+  "kimi-k2.7-code": 0.000003,
+  "kimi-k3.1-pro": 0.00003,
+  "glm-5.3-flash": 0.0000015,
+  "gpt-oss:20b": 0.0000015,
+  "mistral-large-4": 0.000003,
+  "gemma4:31b": 0.0000015,
 };
 
 /** Default rate when a model isn't in the table */

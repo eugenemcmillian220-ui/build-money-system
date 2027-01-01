@@ -8,7 +8,7 @@ import { requireAuth, isAuthError } from "@/lib/api-auth";
 
 const migrationSchema = z.object({
   projectId: z.string().optional(),
-  target: z.enum(["vercel", "supabase", "stripe", "all"]).default("all"),
+  target: z.enum(["render", "supabase", "stripe", "all"]).default("all"),
   orgId: z.string().uuid().optional(),
 });
 
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     const parsed = migrationSchema.parse(body);
 
     const plan = [
-      { service: "vercel", status: "ready", step: "Provision production deploy + edge regions" },
+      { service: "render", status: "ready", step: "Provision production web service + worker" },
       { service: "supabase", status: "ready", step: "Apply RLS policies + run pending migrations" },
       { service: "stripe", status: "ready", step: "Activate live keys + webhook replay" },
       { service: "cdn", status: "ready", step: "Enable edge cache + asset cold-warm" },

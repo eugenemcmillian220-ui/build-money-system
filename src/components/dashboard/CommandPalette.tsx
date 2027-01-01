@@ -116,6 +116,7 @@ export function CommandPalette({ onAction }: CommandPaletteProps) {
                       onClick={() => handleSelect(cmd)}
                       className="w-full flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer text-sm hover:bg-accent transition-colors text-left"
                       role="option"
+                      aria-selected={false}
                     >
                       <cmd.icon className="h-4 w-4 text-muted-foreground" />
                       <span>{cmd.label}</span>
@@ -132,6 +133,7 @@ export function CommandPalette({ onAction }: CommandPaletteProps) {
                       onClick={() => handleSelect(cmd)}
                       className="w-full flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer text-sm hover:bg-accent transition-colors text-left"
                       role="option"
+                      aria-selected={false}
                     >
                       <cmd.icon className="h-4 w-4 text-muted-foreground" />
                       <span>{cmd.label}</span>

@@ -30,6 +30,7 @@ export interface DatabaseProject {
   name: string;
   description: string;
   prompt?: string;
+  user_id?: string | null;
   org_id?: string;
   files: FileMap;
   schema?: string;
@@ -38,6 +39,7 @@ export interface DatabaseProject {
   deployment?: DeploymentInfo;
   github_repo?: string;
   manifest?: ProjectManifest;
+  metadata?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -69,6 +71,7 @@ function toDatabaseProject(project: Project): DatabaseProject {
     name: project.description?.split("\n")[0].slice(0, 100) || "Untitled Project",
     description: project.description || "",
     prompt: project.prompt,
+    user_id: project.userId,
     org_id: project.orgId,
     files: project.files,
     schema: project.schema,
@@ -77,6 +80,7 @@ function toDatabaseProject(project: Project): DatabaseProject {
     deployment: project.deployment,
     github_repo: project.githubRepo,
     manifest: project.manifest,
+    metadata: project.metadata,
     created_at: project.createdAt,
     updated_at: new Date().toISOString(),
   };
@@ -91,6 +95,7 @@ function fromDatabaseProject(dbProject: DatabaseProject): Project {
     files: dbProject.files,
     description: dbProject.description,
     prompt: dbProject.prompt,
+    userId: dbProject.user_id ?? undefined,
     orgId: dbProject.org_id,
     timestamp: new Date(dbProject.created_at).getTime(),
     schema: dbProject.schema,
@@ -100,6 +105,7 @@ function fromDatabaseProject(dbProject: DatabaseProject): Project {
     deployment: dbProject.deployment,
     githubRepo: dbProject.github_repo,
     manifest: dbProject.manifest,
+    metadata: dbProject.metadata,
   };
 }
 
@@ -150,7 +156,7 @@ export async function saveProjectDB(project: Project, maxRetries = 3): Promise<P
  * SECURITY FIX: Added optional orgId parameter to enforce tenant isolation.
  * When orgId is provided, the query filters on both id AND org_id.
  */
-export async function loadProjectDB(id: string, orgId?: string): Promise<Project | null> {
+export async function loadProjectDB(id: string, orgId?: string, userId?: string): Promise<Project | null> {
   if (!supabaseAdmin) {
     throw new DatabaseError("Database not configured. Set SUPABASE_SERVICE_ROLE_KEY.");
   }
@@ -163,6 +169,9 @@ export async function loadProjectDB(id: string, orgId?: string): Promise<Project
   // SECURITY FIX: Filter by org_id when provided to prevent cross-tenant access
   if (orgId) {
     query = query.eq("org_id", orgId);
+  }
+  if (userId) {
+    query = query.eq("user_id", userId);
   }
 
   const { data, error } = await query.single();
@@ -182,7 +191,7 @@ export async function loadProjectDB(id: string, orgId?: string): Promise<Project
  * List projects from the database.
  * SECURITY FIX: Added optional orgId to scope listing to a single tenant.
  */
-export async function listProjectsDB(limit = 100, offset = 0, orgId?: string): Promise<Project[]> {
+export async function listProjectsDB(limit = 100, offset = 0, orgId?: string, userId?: string): Promise<Project[]> {
   if (!supabaseAdmin) {
     throw new DatabaseError("Database not configured. Set SUPABASE_SERVICE_ROLE_KEY.");
   }
@@ -198,6 +207,9 @@ export async function listProjectsDB(limit = 100, offset = 0, orgId?: string): P
 
   if (orgId) {
     query = query.eq("org_id", orgId);
+  }
+  if (userId) {
+    query = query.eq("user_id", userId);
   }
 
   const { data, error } = await query;
@@ -279,15 +291,17 @@ export async function updateProjectGitHubRepo(
 /**
  * Delete a project from the database
  */
-export async function deleteProjectDB(id: string): Promise<boolean> {
+export async function deleteProjectDB(id: string, userId?: string): Promise<boolean> {
   if (!supabaseAdmin) {
     throw new DatabaseError("Database not configured. Set SUPABASE_SERVICE_ROLE_KEY.");
   }
 
-  const { error } = await supabaseAdmin
+  let query = supabaseAdmin
     .from("projects")
     .delete()
     .eq("id", id);
+  if (userId) query = query.eq("user_id", userId);
+  const { error } = await query;
 
   if (error) {
     console.error("Failed to delete project:", error);
@@ -308,6 +322,7 @@ CREATE TABLE IF NOT EXISTS projects (
   id UUID PRIMARY KEY,
   name TEXT NOT NULL,
   description TEXT,
+  prompt TEXT,
   org_id UUID REFERENCES organizations(id),
   files JSONB NOT NULL DEFAULT '{}'::jsonb,
   schema TEXT,
@@ -316,9 +331,14 @@ CREATE TABLE IF NOT EXISTS projects (
   deployment JSONB,
   github_repo TEXT,
   manifest JSONB,
+  metadata JSONB DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Add columns introduced by later migrations
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS prompt TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
 
 -- Index for faster listing by org
 CREATE INDEX IF NOT EXISTS idx_projects_org_id ON projects(org_id);
@@ -331,6 +351,7 @@ ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow all" ON projects;
 
 -- Proper RLS: Users can only access projects belonging to their organization
+DROP POLICY IF EXISTS "Users can view own org projects" ON projects;
 CREATE POLICY "Users can view own org projects" ON projects
   FOR SELECT USING (
     org_id IN (
@@ -338,6 +359,7 @@ CREATE POLICY "Users can view own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can insert own org projects" ON projects;
 CREATE POLICY "Users can insert own org projects" ON projects
   FOR INSERT WITH CHECK (
     org_id IN (
@@ -345,6 +367,7 @@ CREATE POLICY "Users can insert own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can update own org projects" ON projects;
 CREATE POLICY "Users can update own org projects" ON projects
   FOR UPDATE USING (
     org_id IN (
@@ -352,6 +375,7 @@ CREATE POLICY "Users can update own org projects" ON projects
     )
   );
 
+DROP POLICY IF EXISTS "Users can delete own org projects" ON projects;
 CREATE POLICY "Users can delete own org projects" ON projects
   FOR DELETE USING (
     org_id IN (

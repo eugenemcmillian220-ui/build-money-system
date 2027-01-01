@@ -15,38 +15,40 @@ const serverEnvSchema = z.object({
   // Site
   NEXT_PUBLIC_SITE_URL: z.string().url().optional(),
 
-  // GitHub & Vercel deployment
+  // GitHub & Render deployment
   GITHUB_ACCESS_TOKEN: z.string().optional(),
   GITHUB_USERNAME: z.string().optional(),
   GITHUB_REPO: z.string().optional(),
   GITHUB_DEFAULT_BRANCH: z.string().optional().default("main"),
   GITHUB_TOKEN: z.string().optional(), // @deprecated — use GITHUB_ACCESS_TOKEN instead
-  VERCEL_ACCESS_TOKEN: z.string().optional(),
-  VERCEL_PROJECT_ID: z.string().optional(),
-  VERCEL_TEAM_ID: z.string().optional(),
-  VERCEL_TOKEN: z.string().optional(), // @deprecated — use VERCEL_ACCESS_TOKEN instead
+  RENDER_API_KEY: z.string().optional(),
+  RENDER_WORKSPACE_ID: z.string().optional(),
+  RENDER_OWNER_ID: z.string().optional(),
+  RENDER_REGION: z.string().optional(),
+  RENDER_PLAN: z.string().optional(),
+  RENDER_EXTERNAL_URL: z.string().optional(),
+  RENDER_WORKER_URL: z.string().optional(),
+  RENDER_SANDBOX_PLAN: z.string().optional(),
+  RENDER_SANDBOX_TIMEOUT_SECONDS: z.string().optional(),
+  RENDER_SANDBOX_IDLE_TIMEOUT_SECONDS: z.string().optional(),
 
   // Admin
   ADMIN_API_KEYS: z.string().optional(),
 
-  // AI providers — OpenCode Go + Zen (free/paid) + GitHub Models (free) + Hugging Face (free)
-  OPENCODE_GO_API_KEY: z.string().optional(),
-  OPENCODE_GO_API_KEYS: z.string().optional(),
-  OPENCODE_ZEN_API_KEY: z.string().optional(),
-  OPENCODE_ZEN_API_KEYS: z.string().optional(),
-  OPENCODE_ZEN_API_URL: z.string().optional(),
-  OPENCODE_ZEN_EMBED_URL: z.string().optional(),
-  GITHUB_MODELS_API_URL: z.string().optional(),
-  HF_TOKEN: z.string().optional(),
-  HF_API_URL: z.string().optional(),
-  HF_API_KEYS: z.string().optional(),
-  GITHUB_MODELS_TOKENS: z.string().optional(),
-  HUGGINGFACE_TOKEN: z.string().optional(),
-  // Worker settings for inter-stage manifest pipeline
+  // AI provider — Ollama Cloud (OpenAI-compatible API)
+  OLLAMA_API_KEY: z.string().optional(),
+  OLLAMA_CLOUD_API_KEY: z.string().optional(),
+  OLLAMA_BASE_URL: z.string().optional(),
+  OLLAMA_MODEL: z.string().optional(),
+  OLLAMA_PLAN_MODEL: z.string().optional(),
+  OLLAMA_CODE_MODEL: z.string().optional(),
+  OLLAMA_REASONING_MODEL: z.string().optional(),
+  OLLAMA_ANALYZE_MODEL: z.string().optional(),
+  OLLAMA_EMBED_MODEL: z.string().optional(),
+  // Worker settings for inter-stage manifest pipeline (deployed on Render)
   WORKER_SHARED_SECRET: z.string().optional(),
   WORKER_BASE_URL: z.string().url().optional(),
   WORKER_STAGE_CALLBACK_TIMEOUT_MS: z.string().optional(),
-  RAILWAY_PUBLIC_DOMAIN: z.string().optional(),
 
   // Stripe
   STRIPE_SECRET_KEY: z.string().optional(),
@@ -78,7 +80,6 @@ const serverEnvSchema = z.object({
   STRIPE_CREDITS_100K_PRICE_ID: z.string().optional(),
 
   // Services
-  E2B_API_KEY: z.string().optional(),
   CRON_SECRET: z.string().optional(),
 
   // Social
@@ -226,20 +227,13 @@ export function validateCriticalEnv(): { valid: boolean; missing: string[]; warn
     warnings.push(`Billing disabled: missing ${missingBilling.join(", ")}`);
   }
 
-  const hasAiKey =
-    !!process.env.OPENCODE_GO_API_KEY ||
-    !!process.env.OPENCODE_GO_API_KEYS ||
-    !!process.env.OPENCODE_ZEN_API_KEY ||
-    !!process.env.OPENCODE_ZEN_API_KEYS ||
-    !!process.env.GITHUB_TOKEN ||
-    !!process.env.GITHUB_ACCESS_TOKEN ||
-    !!process.env.GITHUB_MODELS_TOKENS ||
-    !!process.env.HF_TOKEN ||
-    !!process.env.HUGGINGFACE_TOKEN ||
-    !!process.env.HF_API_KEY ||
-    !!process.env.HF_API_KEYS;
+  const hasAiKey = !!process.env.OLLAMA_API_KEY || !!process.env.OLLAMA_CLOUD_API_KEY;
   if (!hasAiKey) {
-    warnings.push("No AI provider keys configured — set OPENCODE_GO_API_KEY, OPENCODE_ZEN_API_KEY, GITHUB_TOKEN, or HF_TOKEN");
+    warnings.push("No AI provider keys configured — set OLLAMA_API_KEY (Ollama Cloud)");
+  }
+
+  if (!process.env.RENDER_API_KEY) {
+    warnings.push("Render deployment and sandbox disabled: RENDER_API_KEY is not set");
   }
 
   if (missingPipeline.length > 0) {

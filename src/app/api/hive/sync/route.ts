@@ -1,4 +1,3 @@
-// DA-067 FIX: TODO: Strip sensitive fields before returning sync results
 export const dynamic = "force-dynamic";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { hiveMind } from "@/lib/hive-mind";
@@ -46,6 +45,9 @@ export async function POST(request: Request): Promise<Response> {
  * Recalls relevant knowledge from the Hive Mind
  */
 export async function GET(request: Request): Promise<Response> {
+  const authResult = await requireAuth();
+  if (isAuthError(authResult)) return authResult;
+
   const { searchParams } = new URL(request.url);
   const problem = searchParams.get("problem");
   const tags = searchParams.get("tags")?.split(",") || [];
@@ -53,6 +55,7 @@ export async function GET(request: Request): Promise<Response> {
   if (!problem) return Response.json({ error: "Missing problem query" }, { status: 400 });
 
   try {
+    // recall() already strips sensitive fields before returning results
     const relevant = await hiveMind.recall(problem, tags);
     return Response.json({ success: true, results: relevant });
   } catch {

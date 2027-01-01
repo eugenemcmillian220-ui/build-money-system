@@ -53,4 +53,8 @@ pnpm test:unit          # Unit tests (Vitest)
 pnpm test:e2e           # E2E tests (Playwright)
 pnpm typecheck          # TypeScript check
 pnpm lint               # ESLint
+pnpm build              # Production build (Turbopack)
 ```
+
+Commit changes to `pnpm-lock.yaml` when dependencies change. CI installs with
+`pnpm install --frozen-lockfile`.

@@ -79,9 +79,9 @@ async function phase2(): Promise<PhaseResult> {
 async function phase3(): Promise<PhaseResult> {
   const name = "Deployment Engine";
   const hasGithubToken = !!process.env.GITHUB_ACCESS_TOKEN || !!process.env.GITHUB_TOKEN;
-  const hasVercelToken = !!process.env.VERCEL_ACCESS_TOKEN || !!process.env.VERCEL_TOKEN;
-  const detail = `GitHub: ${hasGithubToken ? "ok" : "missing"} | Vercel: ${hasVercelToken ? "ok" : "missing"}`;
-  return { phase: 3, name, status: hasGithubToken || hasVercelToken ? "pass" : "degraded", elapsed: 0, detail };
+  const hasRenderToken = !!process.env.RENDER_API_KEY;
+  const detail = `GitHub: ${hasGithubToken ? "ok" : "missing"} | Render: ${hasRenderToken ? "ok" : "missing"}`;
+  return { phase: 3, name, status: hasGithubToken || hasRenderToken ? "pass" : "degraded", elapsed: 0, detail };
 }
 
 async function phase4(): Promise<PhaseResult> {
@@ -136,8 +136,8 @@ async function phase7(): Promise<PhaseResult> {
 
 async function phase8(): Promise<PhaseResult> {
   const name = "DevOS Sandbox";
-  const hasE2bKey = !!process.env.E2B_API_KEY;
-  return { phase: 8, name, status: hasE2bKey ? "pass" : "degraded", elapsed: 0, detail: `E2B API: ${hasE2bKey ? "configured" : "not configured"}` };
+  const hasRenderKey = !!process.env.RENDER_API_KEY;
+  return { phase: 8, name, status: hasRenderKey ? "pass" : "degraded", elapsed: 0, detail: `Render Sandbox: ${hasRenderKey ? "configured" : "not configured"}` };
 }
 
 async function phase9(): Promise<PhaseResult> {
@@ -348,7 +348,7 @@ export async function POST(req: NextRequest) {
 
   const results: PhaseResult[] = [];
 
-  const llmAvailable = keyManager.isConfigured("opencode-zen") || keyManager.isConfigured("opencode-go");
+  const llmAvailable = keyManager.isConfigured("ollama");
 
   for (let i = 0; i < PHASE_RUNNERS.length; i++) {
     const phaseNum = i + 1;

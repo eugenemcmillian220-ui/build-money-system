@@ -1,4 +1,3 @@
-// DA-028 TODO: Refactor action-switch pattern into dedicated sub-routes (e.g., /api/federation/register/route.ts)
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -53,7 +52,8 @@ export async function GET(request: NextRequest) {
           ? parseInt(searchParams.get("minTrust")!, 10)
           : undefined;
         const limit = parseInt(searchParams.get("limit") || "50", 10);
-        const empires = await swarmMesh.getEmpires({ capability, minTrust, limit });
+        const offset = Math.max(0, parseInt(searchParams.get("offset") || "0", 10) || 0);
+        const empires = await swarmMesh.getEmpires({ capability, minTrust, limit, offset });
         return NextResponse.json({ empires });
       }
 
@@ -85,7 +85,8 @@ export async function GET(request: NextRequest) {
         const status = (searchParams.get("status") || undefined) as TradeStatus | undefined;
         const tradeType = (searchParams.get("tradeType") || undefined) as TradeType | undefined;
         const limit = parseInt(searchParams.get("limit") || "50", 10);
-        const trades = await swarmMesh.getTrades({ empireId, status, tradeType, limit });
+        const offset = Math.max(0, parseInt(searchParams.get("offset") || "0", 10) || 0);
+        const trades = await swarmMesh.getTrades({ empireId, status, tradeType, limit, offset });
         return NextResponse.json({ trades });
       }
 
@@ -95,7 +96,8 @@ export async function GET(request: NextRequest) {
           ? parseFloat(searchParams.get("minConfidence")!)
           : undefined;
         const limit = parseInt(searchParams.get("limit") || "50", 10);
-        const feed = await swarmMesh.getIntelligenceFeed({ intelType, minConfidence, limit });
+        const offset = Math.max(0, parseInt(searchParams.get("offset") || "0", 10) || 0);
+        const feed = await swarmMesh.getIntelligenceFeed({ intelType, minConfidence, limit, offset });
         return NextResponse.json({ intelligence: feed });
       }
 

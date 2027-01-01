@@ -10,8 +10,8 @@ process.on('unhandledRejection', (r) => { console.error('[FATAL] Unhandled rejec
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-const allowedOrigin = process.env.NEXT_PUBLIC_APP_URL || process.env.VERCEL_APP_URL
-  || (process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : undefined) || '*';
+const allowedOrigin = process.env.NEXT_PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL
+  || (process.env.RENDER_EXTERNAL_HOSTNAME ? 'https://' + process.env.RENDER_EXTERNAL_HOSTNAME : undefined) || '*';
 app.use(cors({ origin: allowedOrigin, methods: ['POST', 'GET'] }));
 
 const MAX_CONCURRENT = Number(process.env.WORKER_MAX_CONCURRENCY ?? 3);
@@ -71,8 +71,8 @@ app.get('/metrics', (_req, res) => {
   });
 });
 
-// ─── /run-manifest — Vercel manifest pipeline stage dispatch ─────────────────
-// Vercel chain.ts sends: POST /run-manifest
+// ─── /run-manifest — manifest pipeline stage dispatch ────────────────────────
+// App chain.ts sends: POST /run-manifest
 //   headers: X-Worker-Secret, Idempotency-Key
 //   body: { baseUrl, jobId, stage }
 //
@@ -165,7 +165,7 @@ app.post('/run-manifest', async (req, res) => {
   }
 });
 
-// ─── /pipeline/execute — Railway-native 25-phase pipeline ────────────────────
+// ─── /pipeline/execute — worker-hosted 25-phase pipeline ─────────────────────
 
 app.get('/pipeline/status/:jobId', async (req, res) => {
   if (!authCheck(req, res)) return;
@@ -199,7 +199,7 @@ app.post('/pipeline/execute', async (req, res) => {
 
 const PORT = Number(process.env.PORT || 3001);
 app.listen(PORT, '0.0.0.0', () => {
-  console.log('Railway pipeline server running on port ' + PORT);
+  console.log('Render pipeline worker running on port ' + PORT);
   console.log('CORS origin: ' + allowedOrigin);
   console.log('Max concurrent: ' + MAX_CONCURRENT);
   console.log('Routes: /health /ready /metrics /run-manifest /pipeline/execute /pipeline/status/:id');

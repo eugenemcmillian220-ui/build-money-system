@@ -9,13 +9,28 @@ import { serverEnv } from "@/lib/env";
 import { FileMap } from "./types";
 
 
+function githubUserTokens(): Record<string, unknown> {
+  const raw = process.env.GITHUB_USER_TOKENS;
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /**
- * Get GitHub token for operations (DA-008).
- * TODO: Implement per-user GitHub OAuth token storage.
+ * Get a GitHub token for a user, falling back to the server token.
+ * Set GITHUB_USER_TOKENS to a JSON object that maps user IDs to tokens.
  */
-export function getGitHubToken(_userId?: string): string | null {
-  // TODO: Implement per-user GitHub OAuth token storage
-  // For now, use server env tokens
+export function getGitHubToken(userId?: string): string | null {
+  if (userId) {
+    const token = githubUserTokens()[userId];
+    if (typeof token === "string" && token.length > 0) return token;
+  }
   return serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN || null;
 }
 
@@ -39,21 +54,48 @@ export class GitHubError extends Error {
 }
 
 /**
+ * Remove tokens, env assignments and env var names from error text.
+ */
+export function sanitizeGitHubError(message: string): string {
+  const secrets = new Set(
+    [
+      process.env.GITHUB_ACCESS_TOKEN,
+      process.env.GITHUB_TOKEN,
+      process.env.GH_TOKEN,
+      ...Object.values(githubUserTokens()),
+    ].filter((value): value is string => typeof value === "string" && value.length >= 4)
+  );
+
+  let clean = message;
+  for (const secret of secrets) {
+    clean = clean.split(secret).join("[REDACTED]");
+  }
+
+  return clean
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/\b[A-Z][A-Z0-9_]{2,}\s*=\s*\S+/g, "[REDACTED_ENV]")
+    .replace(/\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASS)[A-Z0-9_]*\b/g, "[ENV_VAR]");
+}
+
+/**
  * Export files to a new GitHub repository
  */
 export async function exportToGitHub(
   repoName: string,
   files: FileMap,
-  description?: string
+  description?: string,
+  userId?: string
 ): Promise<GitHubExportResult> {
-  const token = serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN;
+  const token = getGitHubToken(userId);
 
   if (!token) {
     return {
       success: false,
       repoUrl: "",
       repoName,
-      error: "GitHub access token not configured. Set GITHUB_ACCESS_TOKEN environment variable.",
+      error: "GitHub access token not configured.",
     };
   }
 
@@ -164,7 +206,7 @@ npm run dev
 
 ## Deploy
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/${owner}/${repoName})
+Deploy on Render with the included \`render.yaml\` blueprint, or create a Render Web Service from this repository (build: \`npm install && npm run build\`, start: \`npm start\`).
 `;
 
     // Create blobs for each project file
@@ -242,14 +284,13 @@ npm run dev
       repoName,
     };
   } catch (error) {
-    console.error("GitHub export error:", error);
+    const message = sanitizeGitHubError(error instanceof Error ? error.message : "Unknown error");
+    console.error("GitHub export error:", message);
     
     if (error instanceof GitHubError) {
-      throw error;
+      throw new GitHubError(message, error.status);
     }
 
-    const message = error instanceof Error ? error.message : "Unknown error";
-    
     return {
       success: false,
       repoUrl: "",
@@ -260,10 +301,145 @@ npm run dev
 }
 
 /**
+ * Create a repository if needed and commit all files to its main branch.
+ * Used before Render deployments, because Render deploys from Git.
+ */
+export interface GitHubSyncResult {
+  success: boolean;
+  repoUrl: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  error?: string;
+}
+
+export async function syncFilesToGitHubRepo(
+  repoName: string,
+  files: FileMap,
+  description?: string,
+  userId?: string,
+  branch: string = serverEnv.GITHUB_DEFAULT_BRANCH || "main"
+): Promise<GitHubSyncResult> {
+  const token = getGitHubToken(userId);
+  if (!token) {
+    return {
+      success: false,
+      repoUrl: "",
+      owner: "",
+      repo: repoName,
+      branch,
+      error: "GitHub access token not configured. Set GITHUB_TOKEN or GITHUB_ACCESS_TOKEN.",
+    };
+  }
+
+  try {
+    const { Octokit } = await import("@octokit/rest");
+    const octokit = new Octokit({ auth: token });
+    const { data: user } = await octokit.users.getAuthenticated();
+    const owner = user.login;
+
+    let exists = false;
+    let repoUrl = `https://github.com/${owner}/${repoName}`;
+    try {
+      const { data: existing } = await octokit.repos.get({ owner, repo: repoName });
+      exists = true;
+      repoUrl = existing.html_url;
+    } catch {
+      // Repo does not exist yet
+    }
+
+    if (!exists) {
+      const { data: repo } = await octokit.repos.createForAuthenticatedUser({
+        name: repoName,
+        description: description || "Generated by Sovereign Forge",
+        private: true,
+        auto_init: true,
+      });
+      repoUrl = repo.html_url;
+      // Wait for GitHub to initialize the repository
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+
+    // Resolve the latest commit on the target branch.
+    let parentSha: string | null = null;
+    for (let attempt = 0; attempt < 3 && !parentSha; attempt++) {
+      try {
+        const { data: ref } = await octokit.git.getRef({ owner, repo: repoName, ref: `heads/${branch}` });
+        parentSha = ref.object.sha;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+
+    // Create blobs for each project file.
+    const blobs = await Promise.all(
+      Object.entries(files).map(async ([path, content]) => {
+        const cleanPath = sanitizeRepoPath(path);
+        const { data: blob } = await octokit.git.createBlob({
+          owner,
+          repo: repoName,
+          content: Buffer.from(content).toString("base64"),
+          encoding: "base64",
+        });
+        return { path: cleanPath, sha: blob.sha };
+      })
+    );
+
+    const treeItems = blobs
+      .filter((b) => b.path.length > 0)
+      .map(({ path, sha }) => ({
+        path,
+        mode: "100644" as const,
+        type: "blob" as const,
+        sha,
+      }));
+
+    const { data: tree } = await octokit.git.createTree({
+      owner,
+      repo: repoName,
+      tree: treeItems,
+    });
+
+    const { data: commit } = await octokit.git.createCommit({
+      owner,
+      repo: repoName,
+      message: "Sync project files for Render deployment",
+      tree: tree.sha,
+      parents: parentSha ? [parentSha] : [],
+    });
+
+    if (parentSha) {
+      await octokit.git.updateRef({ owner, repo: repoName, ref: `heads/${branch}`, sha: commit.sha });
+    } else {
+      await octokit.git.createRef({ owner, repo: repoName, ref: `refs/heads/${branch}`, sha: commit.sha });
+    }
+
+    return {
+      success: true,
+      repoUrl,
+      owner,
+      repo: repoName,
+      branch,
+    };
+  } catch (error) {
+    const message = sanitizeGitHubError(error instanceof Error ? error.message : "Unknown error");
+    console.error("GitHub sync error:", message);
+    return {
+      success: false,
+      repoUrl: "",
+      owner: "",
+      repo: repoName,
+      branch,
+      error: `GitHub sync failed: ${message}`,
+    };
+  }
+}
+
+/**
  * Check if GitHub integration is available
  */
-export function isGitHubAvailable(): boolean {
-  return !!(serverEnv.GITHUB_ACCESS_TOKEN || serverEnv.GITHUB_TOKEN);
+export function isGitHubAvailable(userId?: string): boolean {
+  return !!getGitHubToken(userId);
 }
 
 /**

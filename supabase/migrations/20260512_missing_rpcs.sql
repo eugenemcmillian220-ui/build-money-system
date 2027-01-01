@@ -18,6 +18,7 @@ ALTER TABLE generation_memory ADD COLUMN IF NOT EXISTS result TEXT;
 -- ═══════════════════════════════════════════════════════════════
 -- 1. search_hive_knowledge — vector similarity search on hive_knowledge_base
 -- ═══════════════════════════════════════════════════════════════
+DROP FUNCTION IF EXISTS search_hive_knowledge(vector, float, int);
 CREATE OR REPLACE FUNCTION search_hive_knowledge(
   query_embedding vector(1536),
   match_threshold FLOAT DEFAULT 0.7,
@@ -51,6 +52,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 -- ═══════════════════════════════════════════════════════════════
 -- 2. match_memories — vector similarity search on generation_memory
 -- ═══════════════════════════════════════════════════════════════
+DROP FUNCTION IF EXISTS match_memories(vector, float, int, uuid);
 CREATE OR REPLACE FUNCTION match_memories(
   query_embedding vector(1536),
   match_threshold FLOAT DEFAULT 0.75,

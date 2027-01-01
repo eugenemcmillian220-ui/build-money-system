@@ -172,6 +172,6 @@ export async function POST(request: Request): Promise<Response> {
   return Response.json({
     code: `"use client";\nimport React from "react";\n\nexport default function Component() {\n  return (\n    <div className="p-8 bg-gray-50 rounded-lg text-center">\n      <h2 className="text-xl font-semibold text-gray-700 mb-2">Demo Component</h2>\n      <p className="text-gray-500">Configure an AI provider to generate real components.</p>\n    </div>\n  );\n}`,
     fallback: true,
-    message: "Demo component returned. Configure an AI provider (OPENCODE_ZEN_API_KEY, GITHUB_TOKEN, or HF_TOKEN) for full generation.",
+    message: "Demo component returned. Configure an AI provider (OLLAMA_API_KEY for Ollama Cloud) for full generation.",
   });
 }

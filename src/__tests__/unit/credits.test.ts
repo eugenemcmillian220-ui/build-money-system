@@ -1,6 +1,9 @@
 // src/__tests__/unit/credits.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AppError, ErrorCode } from '@/lib/error-codes';
+import { ErrorCode } from '@/lib/error-codes';
+
+// credits.ts imports 'server-only', which throws outside a React Server Component.
+vi.mock('server-only', () => ({}));
 
 // Mock the supabase client used by credits.ts
 const mockRpc = vi.fn();

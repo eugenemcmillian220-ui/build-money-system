@@ -19,7 +19,7 @@ export const BUILD_MODES = {
     features: [
       "Generate (components + layout)",
       "Persist (Supabase schema)",
-      "Deploy (Vercel)",
+      "Deploy (Render)",
       "Secure (basic hardening)",
       "Pulse (telemetry)",
     ],

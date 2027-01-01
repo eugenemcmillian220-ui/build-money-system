@@ -67,8 +67,8 @@ If no org exists, the dashboard has self-healing that creates one on first load.
 
 ```bash
 cd /home/ubuntu/repos/build-money-system
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
 First page load may take 20-30 seconds to compile.
@@ -145,7 +145,7 @@ Expected: 11 columns (id, user_id, prompt, current_stage, progress, status, stat
 ## TypeScript Verification
 
 ```bash
-npx tsc --noEmit  # Should exit 0 with no errors
+pnpm typecheck  # Should exit 0 with no errors
 ```
 
 ## Tips

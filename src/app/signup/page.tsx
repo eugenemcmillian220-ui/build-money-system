@@ -323,7 +323,7 @@ export default function SignupPage() {
         </div>
 
         <p className="mt-6 text-center text-xs text-muted-foreground/50">
-          Production-Hardened · Supabase · Vercel · Railway
+          Production-Hardened · Supabase · Render · Ollama Cloud
         </p>
       </div>
     </div>

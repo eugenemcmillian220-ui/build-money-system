@@ -385,11 +385,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v3
-      - uses: amondnet/vercel-action@v25
-        with:
-          vercel-token: \${{ secrets.VERCEL_TOKEN }}
-          vercel-org-id: \${{ secrets.VERCEL_ORG_ID }}
-          vercel-project-id: \${{ secrets.VERCEL_PROJECT_ID }}`;
+      - name: Trigger Render deploy
+        run: |
+          curl -fsS -X POST "\${{ secrets.RENDER_DEPLOY_HOOK_URL }}"`;
     }
 
     return newFiles;
@@ -491,7 +489,7 @@ NEXT_PUBLIC_SITE_URL=${process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:300
 NODE_ENV=development
 
 # AI API
-OPENCODE_ZEN_API_KEY=your-opencode-zen-api-key
+OLLAMA_API_KEY=your-ollama-cloud-api-key
 
 `;
 
@@ -504,10 +502,9 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 `;
       }
 
-      env += `# Vercel (for deployment)
-VERCEL_TOKEN=your-vercel-token
-VERCEL_ORG_ID=your-vercel-org-id
-VERCEL_PROJECT_ID=your-vercel-project-id`;
+      env += `# Render (for deployment)
+RENDER_API_KEY=your-render-api-key
+RENDER_WORKSPACE_ID=your-render-workspace-id`;
 
       newFiles[".env.example"] = env;
     }

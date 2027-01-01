@@ -1,6 +1,3 @@
-// DA-081 FIX: TODO: Add pagination (virtual scroll) for large swarm lists
-// DA-082 FIX: TODO: Validate URLs server-side, not just in client
-// DA-045 FIX: TODO: Trust scores and ratings must be computed server-side, not editable in client state
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
@@ -100,7 +97,10 @@ const intelTypeColors: Record<string, string> = {
   threat: "bg-orange-500",
 };
 
+const PAGE_SIZE = 20;
+
 export default function SwarmMesh() {
+  const [page, setPage] = useState(0);
   const [empires, setEmpires] = useState<Empire[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [intelligence, setIntelligence] = useState<Intelligence[]>([]);
@@ -130,9 +130,10 @@ export default function SwarmMesh() {
         fetch("/api/federation?action=stats"),
       ];
 
-      if (activeTab === "empires") requests.push(fetch("/api/federation?action=empires&limit=50"));
-      if (activeTab === "trades") requests.push(fetch("/api/federation?action=trades&limit=50"));
-      if (activeTab === "intelligence") requests.push(fetch("/api/federation?action=intelligence&limit=50"));
+      const offset = page * PAGE_SIZE;
+      if (activeTab === "empires") requests.push(fetch(`/api/federation?action=empires&limit=${PAGE_SIZE}&offset=${offset}`));
+      if (activeTab === "trades") requests.push(fetch(`/api/federation?action=trades&limit=${PAGE_SIZE}&offset=${offset}`));
+      if (activeTab === "intelligence") requests.push(fetch(`/api/federation?action=intelligence&limit=${PAGE_SIZE}&offset=${offset}`));
 
       const responses = await Promise.all(requests);
       const statsData = await responses[0].json();
@@ -152,7 +153,7 @@ export default function SwarmMesh() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab]);
+  }, [activeTab, page]);
 
   useEffect(() => {
     fetchData();
@@ -219,6 +220,8 @@ export default function SwarmMesh() {
       setLoading(false);
     }
   };
+
+  const activeCount = activeTab === "empires" ? empires.length : activeTab === "trades" ? trades.length : intelligence.length;
 
   return (
     <div className="space-y-8 p-6">
@@ -308,7 +311,7 @@ export default function SwarmMesh() {
                     value={regUrl}
                     onChange={(e) => setRegUrl(e.target.value)}
                     className="w-full mt-1 p-2 bg-background border rounded-md text-sm"
-                    placeholder="https://your-empire.vercel.app"
+                    placeholder="https://your-empire.onrender.com"
                   />
                 </div>
               </div>
@@ -431,7 +434,7 @@ export default function SwarmMesh() {
             key={tab.key}
             size="sm"
             variant={activeTab === tab.key ? "default" : "ghost"}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => { setActiveTab(tab.key); setPage(0); }}
             className="gap-2"
           >
             <tab.icon className="w-4 h-4" />
@@ -479,6 +482,18 @@ export default function SwarmMesh() {
           </div>
         )}
       </div>
+
+      {!loading && (page > 0 || activeCount >= PAGE_SIZE) && (
+        <div className="flex items-center justify-end gap-2">
+          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+            Previous
+          </Button>
+          <span className="text-sm text-muted-foreground">Page {page + 1}</span>
+          <Button size="sm" variant="outline" disabled={activeCount < PAGE_SIZE} onClick={() => setPage((p) => p + 1)}>
+            Next
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

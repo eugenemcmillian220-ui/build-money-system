@@ -1,211 +1,295 @@
-import { serverEnv } from "@/lib/env";
 import { FileMap, DeploymentInfo, DeploymentStatus } from "./types";
+import { syncFilesToGitHubRepo } from "./github";
 
-export interface VercelDeployResult {
+export interface RenderDeployResult {
   success: boolean;
   deployment?: DeploymentInfo;
   error?: string;
 }
 
-export class VercelError extends Error {
+export class RenderError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
     cause?: unknown,
   ) {
     super(message, { cause });
-    this.name = "VercelError";
+    this.name = "RenderError";
   }
 }
 
-const VERCEL_API_BASE = "https://api.vercel.com";
+const RENDER_API_BASE = "https://api.render.com/v1";
 
-interface VercelDeploymentResponse {
-  id: string;
-  url: string;
-  readyState: string;
-  created: number;
+function getRenderToken(): string | null {
+  return process.env.RENDER_API_KEY || process.env.RENDER_ACCESS_TOKEN || null;
+}
+
+async function renderFetch(
+  path: string,
+  token: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  return fetch(`${RENDER_API_BASE}${path}`, {
+    ...init,
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers || {}),
+    },
+  });
 }
 
 /**
- * Create a Vercel deployment from files
+ * Resolve the Render workspace (owner) ID.
+ * Uses RENDER_WORKSPACE_ID / RENDER_OWNER_ID, else the first workspace on the key.
  */
-export async function createVercelDeploy(
+export async function getRenderOwnerId(token?: string | null): Promise<string> {
+  const configured = process.env.RENDER_WORKSPACE_ID || process.env.RENDER_OWNER_ID;
+  if (configured?.trim()) return configured.trim();
+
+  const apiToken = token || getRenderToken();
+  if (!apiToken) throw new RenderError("RENDER_API_KEY is not configured");
+
+  const response = await renderFetch("/owners?limit=1", apiToken);
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new RenderError(`Render owners lookup failed (${response.status}): ${text.slice(0, 300)}`, response.status);
+  }
+  const owners = (await response.json()) as Array<{ owner?: { id?: string } }>;
+  const ownerId = Array.isArray(owners) ? owners[0]?.owner?.id : undefined;
+  if (!ownerId) {
+    throw new RenderError("No Render workspace found for RENDER_API_KEY. Set RENDER_WORKSPACE_ID.");
+  }
+  return ownerId;
+}
+
+export function isRenderAvailable(): boolean {
+  return !!getRenderToken();
+}
+
+/** Backward-compatible alias */
+export const isVercelAvailable = isRenderAvailable;
+
+interface RenderService {
+  id: string;
+  name?: string;
+  serviceDetails?: { url?: string };
+}
+
+interface RenderDeploy {
+  id?: string;
+  status?: string;
+  createdAt?: string;
+  finishedAt?: string;
+}
+
+function sanitizeServiceName(name: string | undefined, projectId: string): string {
+  const base = (name || `ai-app-${projectId.slice(0, 8)}`)
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  const safe = base || `ai-app-${projectId.slice(0, 8)}`;
+  return safe.endsWith("-app") ? safe : safe;
+}
+
+/** Add the minimum files Render needs when the generated project is incomplete. */
+function ensureDeployableFiles(
+  files: FileMap,
+  serviceName: string,
+): FileMap {
+  const out: FileMap = { ...files };
+
+  if (!out["package.json"]) {
+    out["package.json"] = JSON.stringify(
+      {
+        name: serviceName,
+        version: "1.0.0",
+        private: true,
+        scripts: {
+          dev: "next dev",
+          build: "next build",
+          start: "next start",
+        },
+        engines: { node: "22.x" },
+        dependencies: {
+          next: "latest",
+          react: "latest",
+          "react-dom": "latest",
+        },
+        devDependencies: {
+          typescript: "latest",
+          "@types/node": "latest",
+          "@types/react": "latest",
+          "@types/react-dom": "latest",
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  if (!out["next.config.js"] && !out["next.config.ts"] && !out["next.config.mjs"]) {
+    out["next.config.js"] = `/** @type {import('next').NextConfig} */
+const nextConfig = {}
+module.exports = nextConfig
+`;
+  }
+
+  return out;
+}
+
+/**
+ * Create (or update) a Render web service from the project files.
+ *
+ * Render deploys from Git, so the files are first synced to a GitHub repo.
+ * Then the service is created (or reused) and a deploy is triggered.
+ */
+export async function createRenderDeploy(
   projectId: string,
   files: FileMap,
   name?: string,
-  env: Record<string, string> = {}
-): Promise<VercelDeployResult> {
-  const token = serverEnv.VERCEL_ACCESS_TOKEN || serverEnv.VERCEL_TOKEN;
-  
+  env: Record<string, string> = {},
+): Promise<RenderDeployResult> {
+  const token = getRenderToken();
   if (!token) {
     return {
       success: false,
-      error: "Vercel token not configured. Set VERCEL_TOKEN environment variable.",
+      error: "Render token not configured. Set RENDER_API_KEY environment variable.",
     };
   }
 
   try {
-    // Dynamic import axios
-    const axiosModule = await import("axios");
-    const axios = axiosModule.default;
-    
-    // Convert files to Vercel format (array of objects)
-    // SECURITY FIX: Vercel v13/deployments expects utf8 content directly, 
-    // not base64 encoded. Base64 encoding causes garbled source files in deployed apps.
-    const vercelFiles: { file: string; data: string }[] = [];
+    const serviceName = sanitizeServiceName(name, projectId);
+    const deployFiles = ensureDeployableFiles(files, serviceName);
 
-    for (const [path, content] of Object.entries(files)) {
-      vercelFiles.push({
-        file: path,
-        data: content,
-      });
-    }
+    // Resolve the GitHub repo to deploy from.
+    let repoUrl = "";
+    let branch = "main";
+    const configuredRepo = env.GITHUB_REPO?.trim();
 
-    // Add package.json if not present
-    if (!files["package.json"]) {
-      vercelFiles.push({
-        file: "package.json",
-        data: JSON.stringify({
-          name: name?.toLowerCase().replace(/\s+/g, "-") || `ai-app-${projectId.slice(0, 8)}`,
-          version: "1.0.0",
-          private: true,
-          scripts: {
-            dev: "next dev",
-            build: "next build",
-            start: "next start",
-          },
-          engines: {
-            node: "22.x"
-          },
-          dependencies: {
-            next: "latest",
-            react: "latest",
-            "react-dom": "latest"
-          },
-          devDependencies: {
-            typescript: "latest",
-            "@types/node": "latest",
-            "@types/react": "latest",
-            "@types/react-dom": "latest"
-          },
-        }, null, 2),
-      });
-    }
-
-    // Add next.config.js if not present
-    if (!files["next.config.js"] && !files["next.config.ts"]) {
-      vercelFiles.push({
-        file: "next.config.js",
-        data: `/** @type {import('next').NextConfig} */
-const nextConfig = {}
-module.exports = nextConfig
-`,
-      });
-    }
-
-
-    const teamParam = serverEnv.VERCEL_TEAM_ID ? `?teamId=${serverEnv.VERCEL_TEAM_ID}` : "";
-    
-    const deploymentName = (name || `ai-app-${projectId.slice(0, 8)}`)
-      .toLowerCase()
-      .replace(/\s+/g, "-")
-      .replace(/[^a-z0-9._-]/g, "");
-
-    // Optional: Link to GitHub if repo info is provided in env
-    const githubRepo = env.GITHUB_REPO; // format: "owner/repo"
-    if (githubRepo) {
-      try {
-        await axios.post(`${VERCEL_API_BASE}/v9/projects/${deploymentName}${teamParam}`, {
-          link: {
-            type: "github",
-            repo: githubRepo,
-          }
-        }, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        console.log(`   ✅ Linked project ${deploymentName} to GitHub: ${githubRepo}`);
-      } catch {
-        // Project might not exist yet, or other error. 
-        // We'll try to create it with the link if it doesn't exist.
-        try {
-          await axios.post(`${VERCEL_API_BASE}/v9/projects${teamParam}`, {
-            name: deploymentName,
-            framework: "nextjs",
-            link: {
-              type: "github",
-              repo: githubRepo,
-            }
-          }, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          console.log(`   ✅ Created and linked project ${deploymentName} to GitHub: ${githubRepo}`);
-        } catch (e2) {
-          console.warn(`   ⚠️ Could not link project to GitHub: ${e2 instanceof Error ? e2.message : "Unknown error"}`);
-        }
+    if (configuredRepo) {
+      repoUrl = configuredRepo.startsWith("http")
+        ? configuredRepo
+        : `https://github.com/${configuredRepo.replace(/^\/+/, "").replace(/\.git$/, "")}`;
+    } else {
+      const sync = await syncFilesToGitHubRepo(
+        serviceName,
+        deployFiles,
+        name || "Generated by Sovereign Forge",
+      );
+      if (!sync.success) {
+        return {
+          success: false,
+          error: sync.error || "Failed to sync project files to GitHub for Render deployment.",
+        };
       }
+      repoUrl = sync.repoUrl;
+      branch = sync.branch;
     }
 
-    const response = await axios.post<VercelDeploymentResponse>(
-      `${VERCEL_API_BASE}/v13/deployments${teamParam}`,
-      {
-        name: deploymentName,
-        files: vercelFiles,
-        framework: "nextjs",
-        target: "production",
-        projectSettings: {
-          framework: "nextjs"
-        },
-        env: env // Build-time env vars
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      }
+    const ownerId = await getRenderOwnerId(token);
+
+    // Reuse an existing service with the same name in this workspace.
+    let service: RenderService | null = null;
+    const lookup = await renderFetch(
+      `/services?ownerId=${encodeURIComponent(ownerId)}&name=${encodeURIComponent(serviceName)}&limit=20`,
+      token,
     );
+    if (lookup.ok) {
+      const raw = (await lookup.json()) as Array<RenderService | { service?: RenderService }>;
+      const list = Array.isArray(raw) ? raw : [];
+      const match = list.find((item) => {
+        const svc = "service" in item && item.service ? item.service : (item as RenderService);
+        return svc?.name?.toLowerCase() === serviceName.toLowerCase();
+      });
+      if (match) {
+        service = "service" in match && match.service ? match.service : (match as RenderService);
+      }
+    }
 
-    const deployment = response.data;
+    let deployId: string | undefined;
+
+    if (!service) {
+      const envVars = [
+        { key: "NODE_ENV", value: "production" },
+        ...Object.entries(env)
+          .filter(([key]) => key !== "GITHUB_REPO")
+          .map(([key, value]) => ({ key, value })),
+      ];
+
+      const createResponse = await renderFetch("/services", token, {
+        method: "POST",
+        body: JSON.stringify({
+          type: "web_service",
+          name: serviceName,
+          ownerId,
+          repo: repoUrl,
+          branch,
+          autoDeployTrigger: "off",
+          envVars,
+          serviceDetails: {
+            runtime: "node",
+            plan: process.env.RENDER_PLAN || "free",
+            region: process.env.RENDER_REGION || "oregon",
+            envSpecificDetails: {
+              buildCommand: "npm install && npm run build",
+              startCommand: "npm start",
+            },
+            healthCheckPath: "/",
+          },
+        }),
+      });
+
+      if (!createResponse.ok) {
+        const text = await createResponse.text().catch(() => "");
+        throw new RenderError(
+          `Render service create failed (${createResponse.status}): ${text.slice(0, 400)}`,
+          createResponse.status,
+        );
+      }
+
+      const created = (await createResponse.json()) as {
+        service?: RenderService;
+        deployId?: string;
+      };
+      service = created.service || null;
+      deployId = created.deployId;
+      if (!service?.id) {
+        throw new RenderError("Render did not return a service ID");
+      }
+    } else {
+      const deployResponse = await renderFetch(`/services/${service.id}/deploys`, token, {
+        method: "POST",
+        body: JSON.stringify({ clearCache: "do_not_clear" }),
+      });
+      if (!deployResponse.ok) {
+        const text = await deployResponse.text().catch(() => "");
+        throw new RenderError(
+          `Render deploy trigger failed (${deployResponse.status}): ${text.slice(0, 400)}`,
+          deployResponse.status,
+        );
+      }
+      const deploy = (await deployResponse.json()) as RenderDeploy;
+      deployId = deploy.id;
+    }
+
+    const url = service.serviceDetails?.url || `https://${serviceName}.onrender.com`;
+    const deploymentId = deployId ? `${service.id}:${deployId}` : `${service.id}:`;
 
     return {
       success: true,
       deployment: {
-        id: deployment.id,
-        url: deployment.url ? `https://${deployment.url}` : ``,
-        status: mapVercelStatus(deployment.readyState),
+        id: deploymentId,
+        url,
+        status: deployId ? "pending" : "building",
         createdAt: new Date().toISOString(),
       },
     };
   } catch (err: unknown) {
-    console.error("Vercel deployment error:", err);
-
-    // Type guard for axios error
-    const isAxiosError = (e: unknown): e is { 
-      response?: { status?: number; data?: { error?: { message?: string } } }; 
-      message?: string;
-    } => {
-      return typeof e === "object" && e !== null && "isAxiosError" in e;
-    };
-    
-    if (isAxiosError(err)) {
-      const status = err.response?.status;
-      const message = err.response?.data?.error?.message || err.message;
-      
-      // Handle rate limiting
-      if (status === 429) {
-        return {
-          success: false,
-          error: "Vercel rate limit exceeded. Please try again later.",
-        };
-      }
-      
-      return {
-        success: false,
-        error: `Vercel API error: ${message}`,
-      };
-    }
-
+    console.error("Render deployment error:", err);
     return {
       success: false,
       error: `Deployment failed: ${err instanceof Error ? err.message : "Unknown error"}`,
@@ -214,37 +298,39 @@ module.exports = nextConfig
 }
 
 /**
- * Get deployment status from Vercel
+ * Get deployment status from Render.
+ * deploymentId format: "<serviceId>:<deployId>"
  */
 export async function getDeploymentStatus(deploymentId: string): Promise<DeploymentInfo | null> {
-  const token = serverEnv.VERCEL_ACCESS_TOKEN || serverEnv.VERCEL_TOKEN;
-  
-  if (!token) {
-    return null;
-  }
+  const token = getRenderToken();
+  if (!token) return null;
+
+  const [serviceId, deployId] = deploymentId.split(":");
+  if (!serviceId || !deployId) return null;
 
   try {
-    const axiosModule = await import("axios");
-    const axios = axiosModule.default;
-    
-    const teamParam = serverEnv.VERCEL_TEAM_ID ? `?teamId=${serverEnv.VERCEL_TEAM_ID}` : "";
-    const response = await axios.get<VercelDeploymentResponse>(
-      `${VERCEL_API_BASE}/v13/deployments/${deploymentId}${teamParam}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
+    const response = await renderFetch(`/services/${serviceId}/deploys/${deployId}`, token);
+    if (!response.ok) return null;
 
-    const deployment = response.data;
+    const deploy = (await response.json()) as RenderDeploy;
+
+    let url = "";
+    try {
+      const serviceRes = await renderFetch(`/services/${serviceId}`, token);
+      if (serviceRes.ok) {
+        const service = (await serviceRes.json()) as RenderService;
+        url = service.serviceDetails?.url || "";
+      }
+    } catch {
+      // URL is optional
+    }
 
     return {
-      id: deployment.id,
-      url: deployment.url ? `https://${deployment.url}` : ``,
-      status: mapVercelStatus(deployment.readyState),
-      createdAt: new Date(deployment.created).toISOString(),
-      updatedAt: new Date().toISOString(),
+      id: deploymentId,
+      url,
+      status: mapRenderStatus(deploy.status || ""),
+      createdAt: deploy.createdAt || new Date().toISOString(),
+      updatedAt: deploy.finishedAt || new Date().toISOString(),
     };
   } catch (error) {
     console.error("Failed to get deployment status:", error);
@@ -252,55 +338,43 @@ export async function getDeploymentStatus(deploymentId: string): Promise<Deploym
   }
 }
 
-/**
- * Check if Vercel integration is available
- */
-export function isVercelAvailable(): boolean {
-  return !!(serverEnv.VERCEL_ACCESS_TOKEN || serverEnv.VERCEL_TOKEN);
-}
-
-/**
- * Map Vercel status to our status type
- */
-function mapVercelStatus(vercelStatus: string): DeploymentStatus {
-  switch (vercelStatus) {
-    case "QUEUED":
-    case "BUILDING":
+/** Map Render deploy status to our status type */
+export function mapRenderStatus(status: string): DeploymentStatus {
+  switch (status) {
+    case "created":
+    case "queued":
+      return "pending";
+    case "build_in_progress":
+    case "update_in_progress":
+    case "pre_deploy_in_progress":
       return "building";
-    case "READY":
+    case "live":
       return "ready";
-    case "ERROR":
-    case "CANCELED":
+    case "build_failed":
+    case "update_failed":
+    case "pre_deploy_failed":
       return "error";
+    case "canceled":
+    case "deactivated":
+      return "cancelled";
     default:
       return "pending";
   }
 }
 
 /**
- * Delete a deployment
+ * Delete a Render service (used when removing a deployment).
  */
 export async function deleteDeployment(deploymentId: string): Promise<boolean> {
-  const token = serverEnv.VERCEL_ACCESS_TOKEN || serverEnv.VERCEL_TOKEN;
-  
-  if (!token) {
-    return false;
-  }
+  const token = getRenderToken();
+  if (!token) return false;
+
+  const [serviceId] = deploymentId.split(":");
+  if (!serviceId) return false;
 
   try {
-    const axiosModule = await import("axios");
-    const axios = axiosModule.default;
-    
-    const teamParam = serverEnv.VERCEL_TEAM_ID ? `?teamId=${serverEnv.VERCEL_TEAM_ID}` : "";
-    await axios.delete(
-      `${VERCEL_API_BASE}/v13/deployments/${deploymentId}${teamParam}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
-    return true;
+    const response = await renderFetch(`/services/${serviceId}`, token, { method: "DELETE" });
+    return response.ok;
   } catch (error) {
     console.error("Failed to delete deployment:", error);
     return false;

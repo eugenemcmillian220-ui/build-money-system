@@ -1,5 +1,3 @@
-// DA-034 FIX: TODO: Wrap multi-table updates in Supabase RPC transaction
-// DA-035 FIX: TODO: Use SELECT FOR UPDATE on token balances before distribution
 import { supabaseAdmin } from "./supabase/admin";
 
 export type ProposalType = "investment" | "tech_adoption" | "governance" | "treasury";
@@ -46,7 +44,8 @@ export interface VoteRecord {
 
 export class DaoEngine {
   /**
-   * Create a new DAO proposal
+   * Create a new DAO proposal.
+   * The proposal insert and proposer reward run in one RPC transaction.
    */
   async createProposal(params: {
     title: string;
@@ -63,34 +62,23 @@ export class DaoEngine {
       ? new Date(Date.now() + params.expiresInDays * 86400000).toISOString()
       : new Date(Date.now() + 7 * 86400000).toISOString(); // default 7 days
 
-    const { data, error } = await supabaseAdmin
-      .from("dao_proposals")
-      .insert({
-        title: params.title,
-        description: params.description,
-        proposed_by: params.proposedBy,
-        proposal_type: params.type,
-        org_id: params.orgId || null,
-        quorum_required: params.quorumRequired || 10,
-        execution_payload: params.executionPayload || null,
-        metadata: params.metadata || {},
-        expires_at: expiresAt,
-        status: "open",
-      })
-      .select()
-      .single();
+    const { data, error } = await supabaseAdmin.rpc("create_dao_proposal", {
+      p_title: params.title,
+      p_description: params.description,
+      p_proposed_by: params.proposedBy,
+      p_proposal_type: params.type,
+      p_org_id: params.orgId || null,
+      p_quorum_required: params.quorumRequired || 10,
+      p_execution_payload: params.executionPayload || null,
+      p_metadata: params.metadata || {},
+      p_expires_at: expiresAt,
+    });
 
     if (error) throw new Error(`Failed to create proposal: ${error.message}`);
 
-    // Reward proposer with AGT tokens for creating a proposal
-    await this.distributeTokens({
-      ownerId: params.proposedBy,
-      type: "AGT",
-      amount: 5,
-    });
-
-    console.log(`[DAO] Proposal created: ${data.id} "${params.title}"`);
-    return data as DaoProposal;
+    const proposal = data as DaoProposal;
+    console.log(`[DAO] Proposal created: ${proposal.id} "${params.title}"`);
+    return proposal;
   }
 
   /**
@@ -132,7 +120,8 @@ export class DaoEngine {
   }
 
   /**
-   * Cast a vote on a proposal
+   * Cast a vote on a proposal.
+   * Vote insert, tally, auto-approval and rewards run in one RPC transaction.
    */
   async castVote(params: {
     proposalId: string;
@@ -140,67 +129,23 @@ export class DaoEngine {
     vote: VoteType;
     tokensUsed?: number;
   }): Promise<{ proposal: DaoProposal; vote: VoteRecord }> {
-    // 1. Check if already voted
-    const { data: existing } = await supabaseAdmin
-      .from("voting_history")
-      .select("id")
-      .eq("proposal_id", params.proposalId)
-      .eq("voter_id", params.voterId)
-      .maybeSingle();
-
-    if (existing) throw new Error("Already voted on this proposal");
-
-    // 2. Check proposal is still open
-    const proposal = await this.getProposal(params.proposalId);
-    if (proposal.status !== "open") throw new Error(`Proposal is ${proposal.status}, not open`);
-    if (proposal.expires_at && new Date(proposal.expires_at) < new Date()) {
-      throw new Error("Proposal has expired");
-    }
-
-    // 3. Record the vote
-    const { data: voteData, error: voteError } = await supabaseAdmin
-      .from("voting_history")
-      .insert({
-        proposal_id: params.proposalId,
-        voter_id: params.voterId,
-        vote: params.vote,
-        tokens_used: params.tokensUsed || 1,
-      })
-      .select()
-      .single();
-
-    if (voteError) throw new Error(`Failed to cast vote: ${voteError.message}`);
-
-    // 4. Update proposal vote counts via RPC (handles auto-approve/reject)
-    const incrementField = params.vote === "for" ? "votes_for" : "votes_against";
-    const { error: updateError } = await supabaseAdmin.rpc(
-      "increment_proposal_vote",
-      {
-        p_proposal_id: params.proposalId,
-        vote_field: incrementField,
-        amount: params.tokensUsed || 1,
-      }
-    );
-
-    if (updateError) throw new Error(`Failed to update vote count: ${updateError.message}`);
-
-    // 5. Reward voter with UGT
-    await this.distributeTokens({
-      ownerId: params.voterId,
-      type: "UGT",
-      amount: 1,
+    const { data, error } = await supabaseAdmin.rpc("cast_vote_atomic", {
+      p_proposal_id: params.proposalId,
+      p_voter_id: params.voterId,
+      p_vote: params.vote,
+      p_tokens_used: params.tokensUsed || 1,
     });
 
-    // 6. If proposal was auto-approved/rejected by quorum, distribute rewards
-    const finalProposal = await this.getProposal(params.proposalId);
-    if (finalProposal.status === "approved") {
-      await supabaseAdmin.rpc("distribute_voting_rewards", {
-        p_proposal_id: params.proposalId,
-      });
+    if (error) {
+      if (error.message.includes("Already voted")) {
+        throw new Error("Already voted on this proposal");
+      }
+      throw new Error(`Failed to cast vote: ${error.message}`);
     }
 
+    const result = data as { proposal: DaoProposal; vote: VoteRecord };
     console.log(`[DAO] Vote cast on ${params.proposalId}: ${params.vote} by ${params.voterId}`);
-    return { proposal: finalProposal, vote: voteData as VoteRecord };
+    return result;
   }
 
   /**
@@ -224,7 +169,8 @@ export class DaoEngine {
   }
 
   /**
-   * Distribute Governance Tokens (AGT or UGT)
+   * Distribute Governance Tokens (AGT or UGT).
+   * The RPC locks any existing balance rows with SELECT ... FOR UPDATE.
    */
   async distributeTokens(params: {
     ownerId: string;
@@ -265,7 +211,8 @@ export class DaoEngine {
   }
 
   /**
-   * Execute an approved proposal
+   * Execute an approved proposal.
+   * Execution, proposer reward and voter rewards run in one RPC transaction.
    */
   async executeProposal(proposalId: string): Promise<DaoProposal> {
     const { data, error } = await supabaseAdmin.rpc("execute_proposal", {
@@ -274,13 +221,8 @@ export class DaoEngine {
 
     if (error) throw new Error(`Failed to execute proposal: ${error.message}`);
 
-    // Distribute voting rewards
-    await supabaseAdmin.rpc("distribute_voting_rewards", {
-      p_proposal_id: proposalId,
-    });
-
     console.log(`[DAO] Proposal ${proposalId} executed`);
-    return data as unknown as DaoProposal;
+    return data as DaoProposal;
   }
 
   /**

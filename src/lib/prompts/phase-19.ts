@@ -15,7 +15,7 @@ ARCHITECTURE RULES:
 - Database: Supabase (PostgreSQL) with Row-Level Security (RLS) by default.
 - Auth: Supabase Auth with email-OTP by default unless explicitly told not to.
 - Logic: Server Actions, optimistic UI updates.
-- AI Provider: OpenCode Zen API for any LLM features.
+- AI Provider: Ollama Cloud API (OpenAI-compatible) for any LLM features.
 
 MONEY SYSTEM LAYER:
 - Integrate Stripe billing by default.
