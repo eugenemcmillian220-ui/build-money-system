@@ -11,7 +11,7 @@ export { STAGE_MODEL_MAP };
 export { FALLBACK_MODELS as OLLAMA_MODELS };
 
 const PLANNING_MODEL = "deepseek-v4.1-flash";
-const CODE_MODEL = "kimi-k2.7-code";
+const CODE_MODEL = "gpt-oss:20b";
 const REASONING_MODEL = "kimi-k3.1-pro";
 
 function planningModel(): string {

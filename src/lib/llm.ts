@@ -67,15 +67,28 @@ export function robustParseJson<T>(text: string): T {
 }
 
 export function parseMultiFileJson(content: string): { files: FileMap } {
-  try {
-    const parsed = robustParseJson<{ files: FileMap }>(content);
-    if (!parsed.files || typeof parsed.files !== "object") {
-      throw new Error("Invalid response: missing files object");
+  // Do NOT use cleanJson here: it strips `//` comments, which corrupts URLs
+  // and comments inside generated source code strings.
+  const raw = content.trim();
+  const candidates: string[] = [];
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) candidates.push(fenced[1].trim());
+  candidates.push(raw);
+  const first = raw.indexOf("{");
+  const last = raw.lastIndexOf("}");
+  if (first !== -1 && last > first) candidates.push(raw.slice(first, last + 1));
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as { files?: FileMap };
+      if (parsed && parsed.files && typeof parsed.files === "object") {
+        return { files: parsed.files };
+      }
+    } catch {
+      // Try the next candidate.
     }
-    return parsed;
-  } catch (e) {
-    throw new LLMError(`Failed to parse multi-file JSON: ${e instanceof Error ? e.message : String(e)}`);
   }
+  throw new LLMError("Failed to parse multi-file JSON: no valid files object found");
 }
 
 export async function callLLMJson<T>(
@@ -373,7 +386,7 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
       });
       let content = "";
       for await (const chunk of streamLLM(messages, {
-        model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
+        model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
         temperature: attempt === 1 ? 0.7 : 0.5,
         maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
@@ -436,7 +449,7 @@ Fix rules (priority order):
   ];
 
   const content = await callLLM(messages, {
-    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
+    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
     temperature: 0.2,
     maxTokens: 8192,
     timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
@@ -546,7 +559,12 @@ Rules:
     },
   ];
 
-  const content = await callLLM(messages, { temperature: 0.1, maxTokens: 8192, timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000) });
+  const content = await callLLM(messages, {
+    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
+    temperature: 0.1,
+    maxTokens: 8192,
+    timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
+  });
   const parsed = parseMultiFileJson(content);
 
   return { ...allFiles, ...parsed.files };

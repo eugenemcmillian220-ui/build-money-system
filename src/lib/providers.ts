@@ -51,7 +51,7 @@ export const STAGE_MODEL_MAP: Record<string, { provider: ProviderID; model: stri
   "planSpecDetails":      { provider: "ollama", model: "deepseek-v4.1-flash" },
   "outline":              { provider: "ollama", model: "deepseek-v4.1-flash" },
   "quick":                { provider: "ollama", model: "deepseek-v4.1-flash" },
-  "codegen":              { provider: "ollama", model: "kimi-k2.7-code" },
+  "codegen":              { provider: "ollama", model: "gpt-oss:20b" },
   "polish":               { provider: "ollama", model: "kimi-k3.1-pro" },
   "analyze":              { provider: "ollama", model: "kimi-k3.1-pro" },
   "default":              { provider: "ollama", model: "deepseek-v4.1-flash" },
