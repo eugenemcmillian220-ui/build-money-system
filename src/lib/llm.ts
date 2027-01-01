@@ -453,13 +453,25 @@ Fix rules (priority order):
     { role: "user", content: `Current Files:\n${filesList}${errorContext}\n\nReturn fixed files:` },
   ];
 
-  const content = await callLLM(messages, {
+  return fixWithStreamingCodeModel(messages, 0.2);
+}
+
+/**
+ * Code fixes use the streaming code model. Some models spend a long time on
+ * hidden reasoning when called without streaming, then time out or return no
+ * content. Streaming with the reliable code model avoids those failures.
+ */
+async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: number): Promise<FileMap> {
+  const parts: string[] = [];
+  for await (const chunk of streamLLM(messages, {
     model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
-    temperature: 0.2,
-    maxTokens: 8192,
+    temperature,
+    maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
     timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
-  });
-  const parsed = parseMultiFileJson(content);
+  })) {
+    parts.push(chunk);
+  }
+  const parsed = parseMultiFileJson(parts.join(""));
   return parsed.files;
 }
 
@@ -564,13 +576,6 @@ Rules:
     },
   ];
 
-  const content = await callLLM(messages, {
-    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
-    temperature: 0.1,
-    maxTokens: 8192,
-    timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
-  });
-  const parsed = parseMultiFileJson(content);
-
-  return { ...allFiles, ...parsed.files };
+  const fixed = await fixWithStreamingCodeModel(messages, 0.1);
+  return { ...allFiles, ...fixed };
 }
