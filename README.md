@@ -122,6 +122,8 @@ The swarm and the model router use one allowlist: the `ALLOWED_MODELS` environme
 ### Task and job records
 
 - `SwarmTask` records `id`, `description`, `role`, `model`, `files`, `status` (`pending`, `running`, `completed`, `failed`), `result`, and `error`. `AgentSwarm.getTasks()` returns the board after a build.
+- A failed builder attempt logs the model, attempt number, reason (for example an empty response or a stream error), and retry delay. The wait doubles each retry (`OLLAMA_SWARM_RETRY_BASE_MS`, default 2 s, then 4 s). A builder that fails every attempt logs the failed files.
+- The QA task logs its outcome in the build log: no errors, how many errors it found and how many files it fixed, or that QA failed and the merged builder files were kept.
 - The manifest log line `Swarm build complete — X/Y tasks finished across N models (...)` lists the models used in that build.
 - `POST /api/swarm` queues the same swarm for a `projectId` and `prompt` (optional `webhookUrl`). `GET /api/swarm/status/[jobId]` returns `status`, `files`, and `tasks`. Jobs are stored in `swarm_build_jobs` in Supabase.
 
@@ -132,7 +134,9 @@ The swarm and the model router use one allowlist: the `ALLOWED_MODELS` environme
 | `ALLOWED_MODELS` | `OLLAMA_MODELS` | Comma-separated allowlist of models for the swarm and router |
 | `SWARM_CONCURRENCY` | `5` | Builder tasks that run at the same time |
 | `OLLAMA_SWARM_MAX_TOKENS` | `12000` | Max tokens per builder task |
-| `OLLAMA_SWARM_TIMEOUT_MS` | `90000` | Timeout per builder task |
+| `OLLAMA_SWARM_TIMEOUT_MS` | `90000` | Timeout per builder attempt |
+| `OLLAMA_SWARM_ATTEMPTS` | `3` | Attempts per builder task before it fails |
+| `OLLAMA_SWARM_RETRY_BASE_MS` | `2000` | Wait before the first retry; doubles for each next retry |
 | `OLLAMA_TIMEOUT_MS` | `120000` | Timeout for other streaming calls |
 
 ---

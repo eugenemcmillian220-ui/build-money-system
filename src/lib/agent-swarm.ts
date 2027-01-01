@@ -29,6 +29,13 @@ export interface SwarmTask {
   error?: string;
 }
 
+export type SwarmLogLevel = "info" | "warn" | "error";
+
+export interface SwarmLogEntry {
+  level: SwarmLogLevel;
+  message: string;
+}
+
 const ARCHITECT_ROLE: AgentRole = {
   name: "Architect",
   role: "architect",
@@ -157,8 +164,9 @@ export class AgentSwarm {
   public async executeSwarmBuild(
     prompt: string,
     onProgress?: (status: ProjectStatus) => void,
-    options: { spec?: AppSpec } = {}
+    options: { spec?: AppSpec; onLog?: (level: SwarmLogLevel, message: string) => void } = {}
   ): Promise<FileMap> {
+    const log = options.onLog;
     const allowed = getAllowedModels();
     if (allowed.length === 0) {
       throw new Error("Agent swarm has no allowed models.");
@@ -250,6 +258,12 @@ Generate these files now as JSON.`;
             maxTokens: Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 12_000),
             timeout: Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 90_000),
             acceptedPaths: task.files,
+            onRetry: (info) => {
+              log?.(
+                "warn",
+                `Swarm builder ${task.model} attempt ${info.attempt}/${info.maxAttempts} failed (${info.reason}). Retrying in ${info.delayMs} ms.`
+              );
+            },
           }
         );
         task.result = files;
@@ -272,6 +286,10 @@ Generate these files now as JSON.`;
           model: task.model,
           error: task.error,
         });
+        log?.(
+          "warn",
+          `Swarm builder ${task.model} failed after retries (${task.files.join(", ")}): ${task.error}`
+        );
       }
     };
 
@@ -300,8 +318,10 @@ Generate these files now as JSON.`;
     let finalFiles = combinedFiles;
     try {
       const testResult = await testFiles(combinedFiles);
-      if (!testResult.success && testResult.errors && testResult.errors.length > 0) {
-        const errors = testResult.errors;
+      const testErrors = testResult.errors ?? [];
+      const qaErrorsFound = !testResult.success ? testErrors.length : 0;
+      if (!testResult.success && testErrors.length > 0) {
+        const errors = testErrors;
         const brokenPaths = errors
           .map((e) => e.split(":")[0].trim())
           .filter((p) => p.endsWith(".tsx") || p.endsWith(".ts"));
@@ -317,8 +337,28 @@ Generate these files now as JSON.`;
           if (before[path] !== content) changed[path] = content;
         }
         qaTask.result = changed;
+        const changedPaths = Object.keys(changed);
+        qaTask.description = `QA review: ${qaErrorsFound} errors found, ${changedPaths.length} files fixed`;
+        logger.info("Swarm QA task completed", {
+          projectId: this.projectId,
+          model: qaModel,
+          errorsFound: qaErrorsFound,
+          brokenFileCount: brokenPaths.length,
+          fixedFiles: changedPaths,
+        });
+        log?.(
+          changedPaths.length > 0 ? "info" : "warn",
+          `Swarm QA (${qaModel}) found ${qaErrorsFound} errors and fixed ${changedPaths.length} files${changedPaths.length > 0 ? ` (${changedPaths.join(", ")})` : ""}.`
+        );
       } else {
         qaTask.description = "QA review: no errors found";
+        logger.info("Swarm QA task completed", {
+          projectId: this.projectId,
+          model: qaModel,
+          errorsFound: 0,
+          fixedFiles: [],
+        });
+        log?.("info", `Swarm QA (${qaModel}) found no errors. Merged builder files kept.`);
       }
       qaTask.status = "completed";
     } catch (error) {
@@ -329,6 +369,7 @@ Generate these files now as JSON.`;
         model: qaModel,
         error: qaTask.error,
       });
+      log?.("warn", `Swarm QA (${qaModel}) failed: ${qaTask.error}. Merged builder files kept.`);
     }
 
     if (onProgress) {

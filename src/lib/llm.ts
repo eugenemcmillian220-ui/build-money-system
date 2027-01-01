@@ -471,14 +471,35 @@ Fix rules (priority order):
  * in acceptedPaths when that list is given, so a task can never write outside
  * the files it owns.
  */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface SwarmRetryInfo {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
+}
+
 export async function generateFilesFromMessages(
   messages: ChatMessage[],
-  options: { model: string; temperature?: number; maxTokens?: number; timeout?: number; acceptedPaths?: string[] }
+  options: {
+    model: string;
+    temperature?: number;
+    maxTokens?: number;
+    timeout?: number;
+    acceptedPaths?: string[];
+    maxAttempts?: number;
+    retryBaseMs?: number;
+    onRetry?: (info: SwarmRetryInfo) => void;
+  }
 ): Promise<FileMap> {
   const maxTokens = options.maxTokens ?? Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 12_000);
   const timeout = options.timeout ?? Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 90_000);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? Number(process.env.OLLAMA_SWARM_ATTEMPTS ?? 3));
+  const retryBaseMs = Math.max(0, options.retryBaseMs ?? Number(process.env.OLLAMA_SWARM_RETRY_BASE_MS ?? 2_000));
   let lastError: Error = new Error("Swarm file generation failed");
-  let lastHead = "";
 
   const filterToAccepted = (files: FileMap): FileMap => {
     if (!options.acceptedPaths) return files;
@@ -492,49 +513,85 @@ export async function generateFilesFromMessages(
     return filtered;
   };
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const parts: string[] = [];
-    for await (const chunk of streamLLM(messages, {
-      model: options.model,
-      temperature: attempt === 1 ? options.temperature ?? 0.3 : 0.1,
-      maxTokens,
-      timeout,
-    })) {
-      parts.push(chunk);
-    }
-    const content = parts.join("");
-    lastHead = content.slice(0, 200);
-
-    let files: FileMap | null = null;
+    let streamError: Error | null = null;
+    let failureReason = "";
     try {
-      files = parseMultiFileJson(content).files;
-    } catch (e) {
-      const salvaged = salvageFilesJson(content);
-      if (salvaged) {
-        logger.warn("Recovered complete files from partial swarm output", {
-          model: options.model,
-          fileCount: Object.keys(salvaged).length,
-        });
-        files = salvaged;
-      } else {
-        lastError = e instanceof Error ? e : new Error(String(e));
+      for await (const chunk of streamLLM(messages, {
+        model: options.model,
+        temperature: attempt === 1 ? options.temperature ?? 0.3 : 0.1,
+        maxTokens,
+        timeout,
+      })) {
+        parts.push(chunk);
       }
+    } catch (e) {
+      streamError = e instanceof Error ? e : new Error(String(e));
     }
 
-    const filtered = files ? filterToAccepted(files) : {};
-    const wanted = options.acceptedPaths?.length ?? 0;
-    if (files && (wanted === 0 || Object.keys(filtered).length > 0)) {
-      return filtered;
+    const content = parts.join("");
+
+    if (streamError) {
+      failureReason = `Stream failed: ${streamError.message}`;
+      lastError = streamError;
+    } else if (content.trim().length === 0) {
+      failureReason = "Ollama returned an empty response";
+      lastError = new Error(failureReason);
+    } else {
+      let files: FileMap | null = null;
+      try {
+        files = parseMultiFileJson(content).files;
+      } catch (e) {
+        const salvaged = salvageFilesJson(content);
+        if (salvaged) {
+          logger.warn("Recovered complete files from partial swarm output", {
+            model: options.model,
+            attempt,
+            fileCount: Object.keys(salvaged).length,
+          });
+          files = salvaged;
+        } else {
+          lastError = e instanceof Error ? e : new Error(String(e));
+          failureReason = lastError.message;
+        }
+      }
+
+      if (files) {
+        const filtered = filterToAccepted(files);
+        const wanted = options.acceptedPaths?.length ?? 0;
+        if (wanted === 0 || Object.keys(filtered).length > 0) {
+          return filtered;
+        }
+        failureReason = "No assigned file paths in response";
+        lastError = new Error(failureReason);
+      }
     }
 
     logger.warn("Swarm file attempt failed", {
       model: options.model,
       attempt,
+      maxAttempts,
       maxTokens,
       contentLength: content.length,
-      contentHead: lastHead,
-      error: files ? "No assigned file paths in response" : lastError.message,
+      contentHead: content.slice(0, 200),
+      error: failureReason,
     });
+
+    if (attempt < maxAttempts) {
+      // Wait longer after each failure so a rate-limited or busy model can recover.
+      const delayMs = retryBaseMs * Math.pow(2, attempt - 1);
+      logger.info("Swarm file attempt retry scheduled", {
+        model: options.model,
+        attempt,
+        nextAttempt: attempt + 1,
+        maxAttempts,
+        delayMs,
+        reason: failureReason,
+      });
+      options.onRetry?.({ attempt, maxAttempts, delayMs, reason: failureReason });
+      await sleep(delayMs);
+    }
   }
 
   throw lastError;

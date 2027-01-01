@@ -446,8 +446,12 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
       const { AgentSwarm } = await import("@/lib/agent-swarm");
       const { postProcessFiles } = await import("@/lib/processor");
       const swarm = new AgentSwarm(crypto.randomUUID(), row.org_id ?? undefined);
+      const swarmLogs: { level: "info" | "warn" | "error"; message: string }[] = [];
       const swarmFiles = await withTimeout(
-        swarm.executeSwarmBuild(row.prompt, undefined, { spec }),
+        swarm.executeSwarmBuild(row.prompt, undefined, {
+          spec,
+          onLog: (level, message) => swarmLogs.push({ level, message }),
+        }),
         STAGE_BUDGET_MS - 20_000,
         "AgentSwarm",
       );
@@ -471,6 +475,9 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
       const tasks = swarm.getTasks();
       const modelsUsed = Array.from(new Set(tasks.map((t) => t.model)));
       const completedTasks = tasks.filter((t) => t.status === "completed").length;
+      for (const entry of swarmLogs) {
+        await appendLog(jobId, entry.level, entry.message);
+      }
       await appendLog(
         jobId,
         "info",
