@@ -475,8 +475,18 @@ async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: n
   })) {
     parts.push(chunk);
   }
-  const parsed = parseMultiFileJson(parts.join(""));
-  return parsed.files;
+  const content = parts.join("");
+  try {
+    return parseMultiFileJson(content).files;
+  } catch (e) {
+    logger.warn("Fix model output could not be parsed", {
+      error: e instanceof Error ? e.message : String(e),
+      contentLength: content.length,
+      contentHead: content.slice(0, 200),
+      contentTail: content.slice(-200),
+    });
+    throw e;
+  }
 }
 
 export async function testFiles(files: FileMap): Promise<{ success: boolean; errors?: string[] }> {
@@ -553,33 +563,48 @@ export async function fixBrokenFiles(
   brokenFilePaths: string[],
   errors: string[]
 ): Promise<FileMap> {
-  const brokenFiles = Object.fromEntries(
-    Object.entries(allFiles).filter(([path]) => brokenFilePaths.includes(path))
-  );
+  const fixed: FileMap = {};
+  const failures: string[] = [];
 
-  const filesList = Object.entries(brokenFiles)
-    .map(([path, content]) => `File: ${path}\n\`\`\`tsx\n${content}\n\`\`\``)
-    .join("\n\n");
+  // Fix one broken file per request. A single small file keeps the code
+  // model's output short, which makes valid JSON much more reliable.
+  for (const path of brokenFilePaths) {
+    const fileContent = allFiles[path];
+    if (fileContent === undefined) continue;
 
-  const errorContext = `Errors to fix:\n${errors.join("\n")}`;
+    const fileErrors = errors.filter((e) => e.startsWith(`${path}:`));
+    const errorContext = `Errors to fix:\n${(fileErrors.length > 0 ? fileErrors : errors).join("\n")}`;
 
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: `You are an expert TypeScript debugger. Fix ONLY the specific errors listed. Return ONLY the fixed files as JSON:
-{"files": {"path/to/file.tsx": "fixed code here"}}
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content: `You are an expert TypeScript debugger. Fix ONLY the specific errors listed. Return ONLY the fixed file as JSON:
+{"files": {"${path}": "fixed code here"}}
 Rules:
 - Fix TypeScript errors precisely
 - Add 'use client' where React hooks are used without it
+- Keep the file concise so the JSON fits in one response
 - Do not modify files that are not broken
 - Return ONLY valid JSON, no markdown fences`,
-    },
-    {
-      role: "user",
-      content: `${filesList}\n\n${errorContext}\n\nReturn fixed files as JSON:`,
-    },
-  ];
+      },
+      {
+        role: "user",
+        content: `File: ${path}\n\`\`\`tsx\n${fileContent}\n\`\`\`\n\n${errorContext}\n\nReturn the fixed file as JSON:`,
+      },
+    ];
 
-  const fixed = await fixWithStreamingCodeModel(messages, 0.1);
+    try {
+      const result = await fixWithStreamingCodeModel(messages, 0.1);
+      if (Object.keys(result).length > 0) Object.assign(fixed, result);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      logger.warn("Fix file failed, trying next file", { path, error: msg });
+      failures.push(`${path}: ${msg}`);
+    }
+  }
+
+  if (Object.keys(fixed).length === 0 && failures.length > 0) {
+    throw new LLMError(`Failed to fix broken files: ${failures[0]}`);
+  }
   return { ...allFiles, ...fixed };
 }
