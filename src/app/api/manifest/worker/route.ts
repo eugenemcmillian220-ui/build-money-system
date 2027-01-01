@@ -23,10 +23,9 @@ import { triggerStage } from "@/lib/manifest/chain";
 import * as Sentry from "@sentry/nextjs";
 
 export const dynamic = "force-dynamic";
-// Each stage gets its own fresh serverless invocation budget.
-// Vercel Hobby plan: 60s max for Node.js serverless functions.
-// 55s safe budget leaves headroom for DB writes and response flush.
-export const maxDuration = 55;
+// Render web services allow long-running requests. Give AI codegen stages
+// enough time to finish and persist before the worker callback times out.
+export const maxDuration = 300;
 
 const RUNNERS: Record<StageName, (id: string, baseUrl: string) => Promise<void>> = {
   "intent-classify": runIntentClassifyStage,

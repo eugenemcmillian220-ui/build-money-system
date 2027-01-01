@@ -81,7 +81,7 @@ app.get('/metrics', (_req, res) => {
 
 const idempotencyCache = new Map<string, { expiresAt: number; response: Record<string, unknown> }>();
 const IDEMPOTENCY_TTL_MS = 5 * 60 * 1000; // 5 min
-const STAGE_CALLBACK_TIMEOUT_MS = Number(process.env.WORKER_STAGE_CALLBACK_TIMEOUT_MS ?? 65_000);
+const STAGE_CALLBACK_TIMEOUT_MS = Number(process.env.WORKER_STAGE_CALLBACK_TIMEOUT_MS ?? 300_000);
 
 setInterval(() => {
   const now = Date.now();

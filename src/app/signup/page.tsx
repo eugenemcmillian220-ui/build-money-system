@@ -82,6 +82,7 @@ export default function SignupPage() {
     const fd = new FormData();
     fd.set("email", email);
     fd.set("mode", "signup");
+    fd.set("redirectTo", "/dashboard");
     const result = await requestAuthOtp(fd);
     if (result?.error) setError(result.error);
     else {
@@ -280,7 +281,7 @@ export default function SignupPage() {
               ) : (
                 <form onSubmit={handleVerifyCode} className="space-y-4">
                   <div>
-                    <label className="block text-sm text-muted-foreground mb-1.5">6-Digit Code</label>
+                    <label className="block text-sm text-muted-foreground mb-1.5">6-Digit Code (if shown in your email)</label>
                     <input
                       type="text"
                       inputMode="numeric"

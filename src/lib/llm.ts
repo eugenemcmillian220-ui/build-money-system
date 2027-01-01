@@ -367,7 +367,7 @@ Rules:
         model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
         temperature: attempt === 1 ? 0.7 : 0.5,
         maxTokens: 8192,
-        timeout: options.timeout ?? 55_000,
+        timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
       })) {
         content += chunk;
       }
@@ -430,7 +430,7 @@ Fix rules (priority order):
     model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
     temperature: 0.2,
     maxTokens: 8192,
-    timeout: 55_000,
+    timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
   });
   const parsed = parseMultiFileJson(content);
   return parsed.files;
@@ -537,7 +537,7 @@ Rules:
     },
   ];
 
-  const content = await callLLM(messages, { temperature: 0.1, maxTokens: 8192, timeout: 55_000 });
+  const content = await callLLM(messages, { temperature: 0.1, maxTokens: 8192, timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000) });
   const parsed = parseMultiFileJson(content);
 
   return { ...allFiles, ...parsed.files };

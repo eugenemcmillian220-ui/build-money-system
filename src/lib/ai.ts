@@ -241,8 +241,8 @@ export async function aiComplete(options: AIOptions): Promise<AIResult> {
   let lastError: Error | null = null;
   let totalAttempts = 0;
   const MAX_TOTAL_ATTEMPTS = 5;
-  // Hard budget so retries stay inside serverless function limits.
-  const TOTAL_BUDGET_MS = 50_000;
+  // Hard budget so retries stay inside the stage time budget.
+  const TOTAL_BUDGET_MS = Number(process.env.OLLAMA_TOTAL_BUDGET_MS ?? 110_000);
   const budgetStart = Date.now();
 
   for (const model of modelsToTry) {
@@ -281,7 +281,9 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
     );
   }
 
-  const timeoutMs = options.timeout ?? 55_000;
+  const timeoutMs = options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000);
+  const totalBudgetMs = Number(process.env.OLLAMA_STREAM_TOTAL_BUDGET_MS ?? 240_000);
+  const streamStart = Date.now();
   const modelsToTry = buildModelsToTry(options.model);
   let lastError: Error | null = null;
 
@@ -289,8 +291,14 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
     const apiKey = keyManager.getKey("ollama");
     if (!apiKey) continue;
 
+    const remaining = totalBudgetMs - (Date.now() - streamStart);
+    if (remaining <= 1_000) {
+      lastError = new Error(`ollama stream total budget (${totalBudgetMs}ms) exhausted`);
+      break;
+    }
+    const effectiveTimeout = Math.min(timeoutMs, remaining);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
       const response = await fetch(getChatUrl(), {
@@ -309,7 +317,7 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
         signal: controller.signal,
       });
 
-      clearTimeout(timer);
+      // Keep the timer active while the stream is read so a stalled stream aborts.
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => "");
@@ -337,6 +345,7 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
           if (line.startsWith("data: ")) {
             const data = line.slice(6).trim();
             if (data === "[DONE]") {
+              clearTimeout(timer);
               recordSuccess("ollama", Date.now());
               return;
             }
@@ -354,6 +363,7 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
         }
       }
 
+      clearTimeout(timer);
       if (yielded) {
         recordSuccess("ollama", Date.now());
         return;
@@ -363,7 +373,7 @@ export async function* aiStream(options: AIOptions): AsyncIterable<string> {
       clearTimeout(timer);
       recordFailure("ollama");
       if (error instanceof Error && error.name === "AbortError") {
-        lastError = new Error(`ollama/${model} stream timed out after ${timeoutMs}ms`);
+        lastError = new Error(`ollama/${model} stream timed out after ${effectiveTimeout}ms`);
       } else {
         const msg = error instanceof Error ? error.message : String(error);
         logger.warn(`AI stream failed [ollama/${model}]: ${msg}`);

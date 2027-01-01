@@ -206,13 +206,19 @@ export async function requestAuthOtp(formData: FormData) {
   }
 
   const supabase = await createClient();
-  // NOTE: We intentionally omit `emailRedirectTo` so Supabase prioritises the
-  // 6-digit `{{ .Token }}` rendered by our custom Magic Link email template.
-  // The embedded "Click here" fallback link uses the project `site_url`.
+  const rawRedirect = (formData.get("redirectTo") as string) || "/dashboard";
+  const redirectTo =
+    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "/dashboard";
+  const siteUrl =
+    process.env.NEXT_PUBLIC_SITE_URL || process.env.RENDER_EXTERNAL_URL || "http://localhost:3000";
+  // Send the sign-in link through our callback route so the link works as a
+  // passwordless login. Supabase also renders the 6-digit code if the project
+  // email template includes {{ .Token }}.
   const { error } = await supabase.auth.signInWithOtp({
     email,
     options: {
       shouldCreateUser: isSignup || adminEmail, // admin auto-creates on first login
+      emailRedirectTo: `${siteUrl}/auth/callback?next=${encodeURIComponent(redirectTo)}`,
     },
   });
 
@@ -221,7 +227,7 @@ export async function requestAuthOtp(formData: FormData) {
   }
 
   return {
-    success: `Verification code sent to ${email}. Check your inbox (it may take up to a minute).`,
+    success: `Sign-in email sent to ${email}. Click the sign-in link in the email, or enter the 6-digit code if your email includes one.`,
     admin: adminEmail,
   };
 }

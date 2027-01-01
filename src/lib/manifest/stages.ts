@@ -20,10 +20,10 @@ import {
 
 
 
-/** Stage budget — 55s safe under Vercel Hobby 60s serverless function cap. */
-const STAGE_BUDGET_MS = 55_000;
-/** Per-agent call timeout — fits within the 55s stage budget with headroom. */
-const AGENT_CALL_TIMEOUT_MS = 55_000;
+/** Stage budget. Render has no 60s serverless cap, so allow real AI codegen to finish. */
+const STAGE_BUDGET_MS = Number(process.env.MANIFEST_STAGE_BUDGET_MS ?? 280_000);
+/** Per-agent call timeout — fits within the stage budget with headroom. */
+const AGENT_CALL_TIMEOUT_MS = Number(process.env.MANIFEST_AGENT_TIMEOUT_MS ?? 120_000);
 /** Max fix-pass iterations — limited by the 55s stage budget. */
 const MAX_FIX_ITERATIONS = 1;
 
@@ -446,6 +446,9 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
           multiFile: true,
           orgId: row.org_id ?? undefined,
           precomputedSpec: spec,
+          // Fix passes run in the next stage. Skip them here to keep this stage
+          // inside its time budget so real AI code is not replaced by fallback.
+          fixPasses: 0,
         }),
         STAGE_BUDGET_MS - 20_000,
         "runDeveloperAgent",

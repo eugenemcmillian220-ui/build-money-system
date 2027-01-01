@@ -11,7 +11,7 @@ import { failManifestation } from "./store";
  * `/api/manifest/worker` callback before returning 202, so a tiny timeout here
  * causes false failures and fallback execution in-app.
  */
-const MANIFEST_STAGE_TIMEOUT_MS = 65_000;
+const MANIFEST_STAGE_TIMEOUT_MS = Number(process.env.MANIFEST_STAGE_TIMEOUT_MS ?? 310_000);
 const MANIFEST_STAGE_MAX_RETRIES = 3;
 const MANIFEST_STAGE_RETRY_BASE_MS = 500;
 
