@@ -349,7 +349,7 @@ export async function planSpec(prompt: string, context: MemoryContext[] = []): P
   };
 }
 
-export async function buildFromSpec(spec: AppSpec, options: { timeout?: number } = {}): Promise<FileMap> {
+export async function buildFromSpec(spec: AppSpec, options: { timeout?: number; model?: string } = {}): Promise<FileMap> {
   const requiredPaths = (spec.fileStructure || []).join(", ");
   const systemPrompt = `You are "The Developer", the Engineering Lead for Sovereign Forge OS v3.0 (2026). Generate complete, production-ready code based on the app specification.
 
@@ -396,7 +396,7 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
         featureCount: spec.features?.length ?? 0,
       });
       for await (const chunk of streamLLM(messages, {
-        model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
+        model: options.model || STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
         temperature: attempt === 1 ? 0.7 : 0.5,
         maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
@@ -435,7 +435,7 @@ ${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
   return fallbackFileMap(spec);
 }
 
-export async function fixFiles(files: FileMap, error?: string): Promise<FileMap> {
+export async function fixFiles(files: FileMap, error?: string, options: { model?: string } = {}): Promise<FileMap> {
   const systemPrompt = `You are an expert Next.js 15 / React 19 debugger for Sovereign Forge OS v3.0.
 
 Return a JSON object: {"files": {"path": "fixed code"}}
@@ -463,7 +463,51 @@ Fix rules (priority order):
     { role: "user", content: `Current Files:\n${filesList}${errorContext}\n\nReturn fixed files:` },
   ];
 
-  return fixWithStreamingCodeModel(messages, 0.2);
+  return fixWithStreamingCodeModel(messages, 0.2, options.model);
+}
+
+/**
+ * Generate files from a chat prompt with a chosen model. Returns only the files
+ * in acceptedPaths when that list is given, so a task can never write outside
+ * the files it owns.
+ */
+export async function generateFilesFromMessages(
+  messages: ChatMessage[],
+  options: { model: string; temperature?: number; maxTokens?: number; timeout?: number; acceptedPaths?: string[] }
+): Promise<FileMap> {
+  const parts: string[] = [];
+  for await (const chunk of streamLLM(messages, {
+    model: options.model,
+    temperature: options.temperature ?? 0.3,
+    maxTokens: options.maxTokens ?? Number(process.env.OLLAMA_SWARM_MAX_TOKENS ?? 4096),
+    timeout: options.timeout ?? Number(process.env.OLLAMA_SWARM_TIMEOUT_MS ?? 110_000),
+  })) {
+    parts.push(chunk);
+  }
+  const content = parts.join("");
+  let files: FileMap;
+  try {
+    files = parseMultiFileJson(content).files;
+  } catch (e) {
+    const salvaged = salvageFilesJson(content);
+    if (!salvaged) throw e;
+    logger.warn("Recovered complete files from partial swarm output", {
+      model: options.model,
+      fileCount: Object.keys(salvaged).length,
+    });
+    files = salvaged;
+  }
+  if (options.acceptedPaths) {
+    const allowed = new Set(options.acceptedPaths);
+    const filtered: FileMap = {};
+    for (const [path, contentValue] of Object.entries(files)) {
+      if (allowed.has(path) && typeof contentValue === "string" && contentValue.trim().length > 0) {
+        filtered[path] = contentValue;
+      }
+    }
+    return filtered;
+  }
+  return files;
 }
 
 /**
@@ -495,12 +539,12 @@ function salvageFilesJson(content: string): FileMap | null {
   return null;
 }
 
-async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: number): Promise<FileMap> {
+async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: number, model?: string): Promise<FileMap> {
   let lastError: Error | null = null;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const parts: string[] = [];
     for await (const chunk of streamLLM(messages, {
-      model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
+      model: model || STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
       temperature,
       maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
       timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
@@ -601,10 +645,32 @@ export async function testFiles(files: FileMap): Promise<{ success: boolean; err
   return { success: errors.length === 0, errors: errors.length > 0 ? errors : undefined };
 }
 
+/**
+ * Pure filter for fix output: keep only non-empty fixes for files that were
+ * reported as broken. Any other path the model returns is reported as dropped.
+ */
+export function acceptFixesForBrokenFiles(
+  fixed: FileMap,
+  brokenFilePaths: string[]
+): { accepted: FileMap; dropped: string[] } {
+  const accepted: FileMap = {};
+  const dropped: string[] = [];
+  for (const [path, content] of Object.entries(fixed)) {
+    if (!brokenFilePaths.includes(path)) {
+      dropped.push(path);
+      continue;
+    }
+    if (typeof content !== "string" || content.trim().length === 0) continue;
+    accepted[path] = content;
+  }
+  return { accepted, dropped };
+}
+
 export async function fixBrokenFiles(
   allFiles: FileMap,
   brokenFilePaths: string[],
-  errors: string[]
+  errors: string[],
+  options: { model?: string } = {}
 ): Promise<FileMap> {
   const brokenFiles = Object.fromEntries(
     Object.entries(allFiles).filter(([path]) => brokenFilePaths.includes(path))
@@ -634,20 +700,11 @@ Rules:
     },
   ];
 
-  const fixed = await fixWithStreamingCodeModel(messages, 0.1);
+  const fixed = await fixWithStreamingCodeModel(messages, 0.1, options.model);
 
   // Accept only fixes for files that were reported as broken. Ignore any
   // other paths the model returns so unrelated files stay untouched.
-  const accepted: FileMap = {};
-  const dropped: string[] = [];
-  for (const [path, content] of Object.entries(fixed)) {
-    if (!brokenFilePaths.includes(path)) {
-      dropped.push(path);
-      continue;
-    }
-    if (typeof content !== "string" || content.trim().length === 0) continue;
-    accepted[path] = content;
-  }
+  const { accepted, dropped } = acceptFixesForBrokenFiles(fixed, brokenFilePaths);
   if (dropped.length > 0) {
     logger.warn("Fix model returned files outside the broken list; ignored them", {
       dropped,

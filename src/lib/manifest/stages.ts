@@ -426,7 +426,7 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
   if (!row) return;
 
   try {
-    await setStage(jobId, "generate-build-code", { status: "running" }, "Building code from spec (Developer agent)...");
+    await setStage(jobId, "generate-build-code", { status: "running" }, "Building code from spec (Agent swarm)...");
     const state = row.state as StageState;
     const spec = state.spec as import("@/lib/types").AppSpec | undefined;
     if (!spec) throw new Error("Plan stage did not produce spec.");
@@ -439,30 +439,43 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
     let usedFallback = state.usedFallback as boolean | undefined;
 
     try {
-      const { runDeveloperAgent } = await import("@/lib/agents/developer");
-      const result = await withTimeout(
-        // Pass the user request, not the composed prompt. The composed prompt
-        // includes LLM-written example content (e.g. demo emails) which the
-        // PII guard would reject before code generation can start.
-        runDeveloperAgent(row.prompt, {
-          mode: "web-app",
-          multiFile: true,
-          orgId: row.org_id ?? undefined,
-          precomputedSpec: spec,
-          // Fix passes run in the next stage. Skip them here to keep this stage
-          // inside its time budget so real AI code is not replaced by fallback.
-          fixPasses: 0,
-        }),
+      // The build runs through the Agent Swarm: a shared task board where every
+      // allowed model gets a task. Builders write file groups from the shared
+      // spec; the last allowed model runs QA. No model outside the allowed list
+      // is called. Fix passes still run in the next stage.
+      const { AgentSwarm } = await import("@/lib/agent-swarm");
+      const { postProcessFiles } = await import("@/lib/processor");
+      const swarm = new AgentSwarm(crypto.randomUUID(), row.org_id ?? undefined);
+      const swarmFiles = await withTimeout(
+        swarm.executeSwarmBuild(row.prompt, undefined, { spec }),
         STAGE_BUDGET_MS - 20_000,
-        "runDeveloperAgent",
+        "AgentSwarm",
       );
 
-      const devResult = result as GenerationResult;
-      files = devResult.files;
-      projectName = (devResult.description || "Untitled").split("\n")[0].slice(0, 100);
-      projectDesc = devResult.description || row.prompt;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      genData = devResult as any;
+      files = postProcessFiles(swarmFiles, {
+        description: spec.description,
+        schema: spec.schema,
+        integrations: spec.integrations ?? [],
+      });
+      projectName = (spec.name || spec.description || "Untitled").split("\n")[0].slice(0, 100);
+      projectDesc = spec.description || row.prompt;
+      genData = {
+        description: projectDesc,
+        files,
+        prompt: row.prompt,
+        schema: spec.schema,
+        integrations: spec.integrations ?? [],
+        timestamp: Date.now(),
+      };
+
+      const tasks = swarm.getTasks();
+      const modelsUsed = Array.from(new Set(tasks.map((t) => t.model)));
+      const completedTasks = tasks.filter((t) => t.status === "completed").length;
+      await appendLog(
+        jobId,
+        "info",
+        `Swarm build complete — ${completedTasks}/${tasks.length} tasks finished across ${modelsUsed.length} models (${modelsUsed.join(", ")}).`,
+      );
 
       const fallbackFiles = fallbackFileMap(spec);
       const viability = enforceViableGeneratedFiles(files, fallbackFiles);

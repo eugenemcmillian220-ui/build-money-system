@@ -99,7 +99,41 @@ If the selected model fails, the router falls back through other Ollama Cloud mo
 
 ## The Agent Swarm
 
-<!-- TODO: verify from source -->
+The Agent Swarm is the code build engine behind `POST /api/manifest` and `POST /api/swarm`. It is a shared task board in `src/lib/agent-swarm.ts`: agents pull tasks from the board, write the files they own from one shared app spec, and pass the merged files to QA.
+
+### Allowed models
+
+The swarm and the model router use one allowlist: the `ALLOWED_MODELS` environment variable (comma-separated model names). When `ALLOWED_MODELS` is not set, the allowlist is the Ollama catalogue in `src/lib/providers.ts` (`OLLAMA_MODELS`).
+
+- Every model in the allowlist gets one task in every build. No model outside the allowlist is called.
+- Planning, codegen, polish, and fallback retries all resolve to a model from the allowlist. A preferred model outside the list is mapped to the allowed model with the same base name, then the same family, then the first allowed model.
+- Example `ALLOWED_MODELS`:
+  `minimax-m3.1-flash:cloud,deepseek-v4.1-flash:cloud,glm-5.3-flash:cloud,kimi-k3.2-flash:cloud,beam:cloud,mimo-v2.6-flash:cloud,mimo-v2.6-pro:cloud,gpt-oss:120b-cloud,gemma4:31b-cloud`
+
+### How a build runs
+
+1. **Spec:** the plan stage produces the `AppSpec`. The manifest build passes it to `AgentSwarm.executeSwarmBuild()`. Direct `/api/swarm` jobs plan the spec first.
+2. **Shared task board:** the swarm lists the target files from the spec (`fileStructure`, `components`, `pages`, plus `src/app/layout.tsx`, `src/app/globals.css`, and `src/app/page.tsx`).
+3. **Builder tasks:** every allowed model except the last one gets a builder task with its own file group. Roles are picked from the files: Architect (app shell), Frontend Developer (components and pages), Backend Developer (API routes, `src/lib`, schema). Builders run through a small concurrency pool (`SWARM_CONCURRENCY`, default 3). Each builder returns JSON files and can only write the files assigned to it; other paths are dropped.
+4. **QA task:** the last allowed model checks the merged files with `testFiles()`. It repairs only the broken files with `fixBrokenFiles()` (or `fixFiles()` when no `.ts`/`.tsx` path is reported). This reuses the same fix filter as the fix pass.
+5. **Post-processing:** `postProcessFiles()` normalizes paths and adds `'use client'` where hooks are used.
+6. **Fix pass:** the manifest `generate-build-fix` stage then runs `testFiles()` and a fix pass on the real files, followed by sandbox verification. Only files in the broken list are replaced.
+
+### Task and job records
+
+- `SwarmTask` records `id`, `description`, `role`, `model`, `files`, `status` (`pending`, `running`, `completed`, `failed`), `result`, and `error`. `AgentSwarm.getTasks()` returns the board after a build.
+- The manifest log line `Swarm build complete — X/Y tasks finished across N models (...)` lists the models used in that build.
+- `POST /api/swarm` queues the same swarm for a `projectId` and `prompt` (optional `webhookUrl`). `GET /api/swarm/status/[jobId]` returns `status`, `files`, and `tasks`. Jobs are stored in `swarm_build_jobs` in Supabase.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ALLOWED_MODELS` | `OLLAMA_MODELS` | Comma-separated allowlist of models for the swarm and router |
+| `SWARM_CONCURRENCY` | `3` | Builder tasks that run at the same time |
+| `OLLAMA_SWARM_MAX_TOKENS` | `4096` | Max tokens per builder task |
+| `OLLAMA_SWARM_TIMEOUT_MS` | `110000` | Timeout per builder task |
+| `OLLAMA_TIMEOUT_MS` | `120000` | Timeout for other streaming calls |
 
 ---
 

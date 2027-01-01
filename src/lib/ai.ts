@@ -1,7 +1,7 @@
 import { ChatMessage } from "./types";
 import { logger } from "./logger";
 import { keyManager, ProviderName } from "./key-manager";
-import { STAGE_MODEL_MAP, FALLBACK_MODELS, extractResponseContent, getOllamaBaseUrl } from "./providers";
+import { STAGE_MODEL_MAP, FALLBACK_MODELS, extractResponseContent, getOllamaBaseUrl, getAllowedModels, resolveAllowedModel } from "./providers";
 
 // ---------------------------------------------------------------------------
 // Ollama Cloud — single AI provider (OpenAI-compatible API)
@@ -15,15 +15,15 @@ const CODE_MODEL = "gpt-oss:20b";
 const REASONING_MODEL = "kimi-k3.1-pro";
 
 function planningModel(): string {
-  return process.env.OLLAMA_MODEL || process.env.OLLAMA_PLAN_MODEL || PLANNING_MODEL;
+  return resolveAllowedModel(process.env.OLLAMA_MODEL || process.env.OLLAMA_PLAN_MODEL || PLANNING_MODEL);
 }
 
 function codeModel(): string {
-  return process.env.OLLAMA_CODE_MODEL || CODE_MODEL;
+  return resolveAllowedModel(process.env.OLLAMA_CODE_MODEL || CODE_MODEL);
 }
 
 function reasoningModel(): string {
-  return process.env.OLLAMA_REASONING_MODEL || process.env.OLLAMA_ANALYZE_MODEL || REASONING_MODEL;
+  return resolveAllowedModel(process.env.OLLAMA_REASONING_MODEL || process.env.OLLAMA_ANALYZE_MODEL || REASONING_MODEL);
 }
 
 export function getStagePreferredModels(): Record<string, string> {
@@ -128,10 +128,13 @@ function recordFailure(provider: ProviderName): void {
  * remaining Ollama Cloud fallbacks (deduplicated).
  */
 function buildModelsToTry(requested?: string): string[] {
-  const fallback = process.env.OLLAMA_MODEL
-    ? [process.env.OLLAMA_MODEL, ...FALLBACK_MODELS]
-    : [...FALLBACK_MODELS];
-  const models = requested && requested !== "default" ? [requested, ...fallback] : fallback;
+  // Always draw from the allowed list. The requested model is resolved onto
+  // the allowed list so no call can leave it.
+  const allowed = getAllowedModels();
+  const envModel = process.env.OLLAMA_MODEL ? resolveAllowedModel(process.env.OLLAMA_MODEL) : undefined;
+  const fallback = envModel ? [envModel, ...allowed] : [...allowed];
+  const resolved = requested && requested !== "default" ? resolveAllowedModel(requested) : undefined;
+  const models = resolved ? [resolved, ...fallback] : fallback;
   return models.filter((m, i, a) => m && a.indexOf(m) === i);
 }
 
@@ -436,7 +439,7 @@ export function getProviderHealth(): Record<string, unknown> {
     const s = getStats("ollama");
     health.ollama = {
       configured: true,
-      models: FALLBACK_MODELS.length,
+      models: getAllowedModels().length,
       successCount: s.successCount,
       failCount: s.failCount,
       avgLatencyMs: s.successCount > 0 ? Math.round(s.totalLatencyMs / s.successCount) : null,

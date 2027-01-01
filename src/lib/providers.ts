@@ -41,6 +41,45 @@ export const OLLAMA_MODELS = [
 
 export const FALLBACK_MODELS: string[] = [...OLLAMA_MODELS];
 
+// ── Allowed model list ─────────────────────────────────────────
+// When ALLOWED_MODELS is set (comma-separated), the swarm and the model
+// router use ONLY those models. Without it, the full Ollama catalogue above
+// is the allowed list.
+export function hasAllowedModelsEnv(): boolean {
+  return Boolean(process.env.ALLOWED_MODELS?.trim());
+}
+
+export function getAllowedModels(): string[] {
+  const raw = process.env.ALLOWED_MODELS?.trim();
+  if (raw) {
+    const list = raw.split(",").map((m) => m.trim()).filter(Boolean);
+    if (list.length > 0) return Array.from(new Set(list));
+  }
+  return [...OLLAMA_MODELS];
+}
+
+function modelBase(model: string): string {
+  return model.replace(/:cloud$/i, "").replace(/-cloud$/i, "").replace(/:latest$/i, "");
+}
+
+/**
+ * Map a preferred model onto the allowed list. Models that are already allowed
+ * stay unchanged. A model outside the list is replaced by an allowed model
+ * with the same base name, then the same family, then the first allowed model.
+ */
+export function resolveAllowedModel(preferred: string): string {
+  if (!hasAllowedModelsEnv()) return preferred;
+  const allowed = getAllowedModels();
+  if (allowed.includes(preferred)) return preferred;
+  const base = modelBase(preferred);
+  const exact = allowed.find((m) => modelBase(m) === base);
+  if (exact) return exact;
+  const family = base.split(/[-:]/)[0];
+  const sameFamily = allowed.find((m) => modelBase(m).split(/[-:]/)[0] === family);
+  if (sameFamily) return sameFamily;
+  return allowed[0];
+}
+
 // ── Stage → model assignments ──────────────────────────────────
 // Planning uses the fast model, codegen uses the code model,
 // polish and analysis use the long-context reasoning model.
