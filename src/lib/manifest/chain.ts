@@ -31,6 +31,23 @@ function getWorkerBaseUrl(): string | null {
   return `https://${trimmed}`;
 }
 
+/**
+ * Public base URL used for stage callbacks and chaining. On Render the request
+ * origin seen inside the app is the private localhost port, which the worker
+ * cannot reach. Prefer the configured public site URL.
+ */
+export function resolvePublicBaseUrl(fallbackOrigin: string): string {
+  const configured =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    (process.env.RENDER_EXTERNAL_HOSTNAME ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}` : "");
+  const trimmed = configured.trim().replace(/\/+$/, "");
+  if (trimmed && !/^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(trimmed)) {
+    return trimmed;
+  }
+  return fallbackOrigin.replace(/\/+$/, "");
+}
+
 function getStageRunnerFallback() {
   return import("./stages");
 }

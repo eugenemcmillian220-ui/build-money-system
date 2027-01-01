@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
-import { loadManifestation } from "@/lib/manifest/store";
+import { loadManifestation, reapStaleManifestations } from "@/lib/manifest/store";
 import { userCanAccessOrg } from "@/lib/manifest/org-access";
 
 export const runtime = "nodejs";
@@ -13,6 +13,11 @@ export async function GET(request: NextRequest) {
 
   const id = new URL(request.url).searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
+
+  // Recover jobs left "running" after a restart or redeploy.
+  await reapStaleManifestations().catch((err) => {
+    console.warn("[manifest/status] stale job reaper failed:", err);
+  });
 
   const row = await loadManifestation(id);
   if (!row) return NextResponse.json({ error: "Not found" }, { status: 404 });

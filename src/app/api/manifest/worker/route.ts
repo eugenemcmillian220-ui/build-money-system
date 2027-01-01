@@ -19,7 +19,7 @@ import {
   nextStage,
   type StageName,
 } from "@/lib/manifest/stages";
-import { triggerStage } from "@/lib/manifest/chain";
+import { triggerStage, resolvePublicBaseUrl } from "@/lib/manifest/chain";
 import * as Sentry from "@sentry/nextjs";
 
 export const dynamic = "force-dynamic";
@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
   const jobId = (body as { jobId?: string }).jobId;
   if (!jobId) return NextResponse.json({ error: "jobId required" }, { status: 400 });
 
-  const baseUrl = new URL(request.url).origin;
+  const baseUrl = resolvePublicBaseUrl(new URL(request.url).origin);
 
   try {
     await RUNNERS[stage](jobId, baseUrl);

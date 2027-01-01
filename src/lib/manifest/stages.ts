@@ -999,6 +999,8 @@ export async function runPolishParallelStage(jobId: string, _baseUrl: string): P
       }),
     ]);
 
+    await appendLog(jobId, "info", "Polish analysis and audit agents done. Running Herald and Overseer...");
+
     // Phase 2: Run Herald + Overseer (depend on Docs from Chronicler).
     const [launch, qaResult] = await Promise.all([
       safeAgent("Herald", jobId, null, async () => {

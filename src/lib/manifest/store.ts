@@ -1,5 +1,6 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { logger } from "@/lib/logger";
 import { ManifestLog } from "@/lib/types";
 import { saveProjectDB } from "@/lib/supabase/db";
 import type { Project } from "@/lib/types";
@@ -119,6 +120,42 @@ export async function setStage(
       ...patch,
     })
     .eq("id", id);
+}
+
+/** A job with no update for this long is treated as stalled (for example a
+ *  web service restart killed the stage mid-run). */
+const STALE_JOB_MS = Number(process.env.MANIFEST_STALE_JOB_MS ?? 12 * 60 * 1000);
+
+/**
+ * Mark running jobs that stopped updating as failed, so they do not stay
+ * "running" forever after a process restart or redeploy.
+ */
+export async function reapStaleManifestations(): Promise<string[]> {
+  const cutoff = new Date(Date.now() - STALE_JOB_MS).toISOString();
+  const { data, error } = await supabaseAdmin
+    .from("manifestations")
+    .select("id, current_stage, updated_at")
+    .eq("status", "running")
+    .lt("updated_at", cutoff)
+    .limit(20);
+  if (error || !data) return [];
+
+  const reaped: string[] = [];
+  for (const row of data as { id: string; current_stage: string; updated_at: string }[]) {
+    const fresh = await loadManifestation(row.id);
+    if (!fresh || fresh.status !== "running" || fresh.updated_at !== row.updated_at) continue;
+    await failManifestation(
+      row.id,
+      `Pipeline stalled at stage "${row.current_stage}" with no progress since ${row.updated_at}. Marked as failed.`,
+    );
+    logger.warn("Reaped stale manifestation", {
+      jobId: row.id,
+      stage: row.current_stage,
+      updatedAt: row.updated_at,
+    });
+    reaped.push(row.id);
+  }
+  return reaped;
 }
 
 export async function failManifestation(id: string, message: string): Promise<void> {

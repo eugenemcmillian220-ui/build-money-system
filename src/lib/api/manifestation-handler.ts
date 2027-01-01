@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { rateLimit } from "@/lib/rate-limit";
 import { createManifestation } from "@/lib/manifest/store";
-import { triggerStage } from "@/lib/manifest/chain";
+import { triggerStage, resolvePublicBaseUrl } from "@/lib/manifest/chain";
 import { userCanAccessOrg } from "@/lib/manifest/org-access";
 
 interface ManifestationHandlerOptions {
@@ -61,7 +61,7 @@ export async function handleManifestationRequest(
     options: manifestationOptions ?? {},
   });
 
-  const baseUrl = new URL(request.url).origin;
+  const baseUrl = resolvePublicBaseUrl(new URL(request.url).origin);
   // Fire-and-forget: first stage runs in its own serverless invocation.
   const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.RAILWAY_INTERNAL_SECRET;
   const isProd = process.env.NODE_ENV === "production";

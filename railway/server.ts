@@ -79,6 +79,15 @@ app.get('/metrics', (_req, res) => {
 // This endpoint calls back to Vercel's /api/manifest/worker?stage=<stage>
 // so each pipeline stage runs in its own Vercel serverless invocation.
 
+/** The web app can report a private localhost origin. Use the public app URL
+ *  in that case so the stage callback can reach the web service. */
+function resolveCallbackBaseUrl(baseUrl: string): string {
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/i.test(baseUrl);
+  const configured = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (isLocal && configured) return configured;
+  return baseUrl.replace(/\/+$/, '');
+}
+
 const idempotencyCache = new Map<string, { expiresAt: number; response: Record<string, unknown> }>();
 const IDEMPOTENCY_TTL_MS = 5 * 60 * 1000; // 5 min
 const STAGE_CALLBACK_TIMEOUT_MS = Number(process.env.WORKER_STAGE_CALLBACK_TIMEOUT_MS ?? 300_000);
@@ -111,6 +120,7 @@ app.post('/run-manifest', async (req, res) => {
   }
 
   const secret = getSecret()!;
+  const callbackBaseUrl = resolveCallbackBaseUrl(baseUrl);
   inFlight++;
   const startedAt = new Date().toISOString();
 
@@ -121,7 +131,7 @@ app.post('/run-manifest', async (req, res) => {
     let callbackRes: Response;
     try {
       callbackRes = await fetch(
-        `${baseUrl}/api/manifest/worker?stage=${encodeURIComponent(stage)}`,
+        `${callbackBaseUrl}/api/manifest/worker?stage=${encodeURIComponent(stage)}`,
         {
           method: 'POST',
           headers: {
@@ -158,8 +168,10 @@ app.post('/run-manifest', async (req, res) => {
     res.status(202).json(response);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error(`[run-manifest] stage=${stage} job=${jobId} error:`, message);
-    res.status(400).json({ error: message });
+    const cause = err instanceof Error ? (err as Error & { cause?: { message?: string; code?: string } }).cause : undefined;
+    const causeText = cause ? ` (cause: ${cause.code || cause.message || String(cause)})` : '';
+    console.error(`[run-manifest] stage=${stage} job=${jobId} callback=${callbackBaseUrl}/api/manifest/worker error:`, message + causeText);
+    res.status(502).json({ error: message, callbackBaseUrl });
   } finally {
     inFlight--;
   }
