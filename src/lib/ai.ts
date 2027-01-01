@@ -31,7 +31,7 @@ export function getStagePreferredModels(): Record<string, string> {
   return {
     // Planning — fast models
     "plan-outline": plan,
-    "plan-details": plan,
+    "plan-details": codeModel(),
     "detailing-components": plan,
     "planSpecDetails": plan,
     outline: plan,

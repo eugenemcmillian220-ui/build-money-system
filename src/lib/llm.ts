@@ -281,7 +281,7 @@ Rules: shadcn/ui, Tailwind v4, RLS, 5-12 files. Return ONLY JSON:
     { role: "user", content: `Prompt: ${prompt}\nDetails:` },
   ];
 
-  const preferredModel = STAGE_PREFERRED_MODELS["plan-details"] || process.env.OLLAMA_MODEL || "deepseek-v4.1-flash";
+  const preferredModel = STAGE_PREFERRED_MODELS["plan-details"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b";
 
   let lastError: Error | null = null;
   const detailStart = Date.now();
@@ -293,12 +293,18 @@ Rules: shadcn/ui, Tailwind v4, RLS, 5-12 files. Return ONLY JSON:
         outlineName: outline.name,
         preferredModel,
       });
-      const content = await callLLM(messages, {
+      // Details JSON is large. Stream with the reliable code model so the
+      // output does not cut off or time out like the reasoning models do.
+      const parts: string[] = [];
+      for await (const chunk of streamLLM(messages, {
         model: preferredModel,
         temperature: 0.2,
-        maxTokens: 4096,
-        timeout: 55_000,
-      }, { cache: false });
+        maxTokens: Number(process.env.OLLAMA_PLAN_DETAILS_MAX_TOKENS ?? 8192),
+        timeout: 90_000,
+      })) {
+        parts.push(chunk);
+      }
+      const content = parts.join("");
 
       const parsed = robustParseJson<AppSpecDetails>(content);
 
@@ -629,5 +635,24 @@ Rules:
   ];
 
   const fixed = await fixWithStreamingCodeModel(messages, 0.1);
-  return { ...allFiles, ...fixed };
+
+  // Accept only fixes for files that were reported as broken. Ignore any
+  // other paths the model returns so unrelated files stay untouched.
+  const accepted: FileMap = {};
+  const dropped: string[] = [];
+  for (const [path, content] of Object.entries(fixed)) {
+    if (!brokenFilePaths.includes(path)) {
+      dropped.push(path);
+      continue;
+    }
+    if (typeof content !== "string" || content.trim().length === 0) continue;
+    accepted[path] = content;
+  }
+  if (dropped.length > 0) {
+    logger.warn("Fix model returned files outside the broken list; ignored them", {
+      dropped,
+      brokenFilePaths,
+    });
+  }
+  return { ...allFiles, ...accepted };
 }

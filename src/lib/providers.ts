@@ -46,7 +46,7 @@ export const FALLBACK_MODELS: string[] = [...OLLAMA_MODELS];
 // polish and analysis use the long-context reasoning model.
 export const STAGE_MODEL_MAP: Record<string, { provider: ProviderID; model: string }> = {
   "plan-outline":         { provider: "ollama", model: "deepseek-v4.1-flash" },
-  "plan-details":         { provider: "ollama", model: "deepseek-v4.1-flash" },
+  "plan-details":         { provider: "ollama", model: "gpt-oss:20b" },
   "detailing-components": { provider: "ollama", model: "deepseek-v4.1-flash" },
   "planSpecDetails":      { provider: "ollama", model: "deepseek-v4.1-flash" },
   "outline":              { provider: "ollama", model: "deepseek-v4.1-flash" },
