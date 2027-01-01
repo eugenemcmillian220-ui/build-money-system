@@ -302,12 +302,17 @@ export function validateFilePaths(files: FileMap): ValidationResponse<FileMap> {
       errors.push(`Invalid path: ${path} - path traversal detected`);
     }
     if (
+      !path.startsWith("src/app/") &&
+      !path.startsWith("src/components/") &&
+      !path.startsWith("src/lib/") &&
+      !path.startsWith("src/supabase/") &&
+      !path.startsWith("src/hooks/") &&
       !path.startsWith("app/") &&
       !path.startsWith("components/") &&
       !path.startsWith("lib/") &&
       !path.startsWith("supabase/")
     ) {
-      errors.push(`Invalid path: ${path} - must start with app/, components/, lib/, or supabase/`);
+      errors.push(`Invalid path: ${path} - must start with src/app/, src/components/, src/lib/, or src/supabase/`);
     }
   }
   
