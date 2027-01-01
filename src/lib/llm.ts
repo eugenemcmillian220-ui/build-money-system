@@ -465,28 +465,65 @@ Fix rules (priority order):
  * hidden reasoning when called without streaming, then time out or return no
  * content. Streaming with the reliable code model avoids those failures.
  */
+/**
+ * Recover complete leading file entries when the model output is cut off
+ * before the JSON closes. Returns null when no complete entry can be read.
+ */
+function salvageFilesJson(content: string): FileMap | null {
+  const start = content.indexOf("{");
+  if (start === -1) return null;
+  const text = content.slice(start);
+  const cuts: number[] = [];
+  const re = /"\s*,\s*"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) cuts.push(m.index + 1);
+  for (let i = cuts.length - 1; i >= 0; i--) {
+    const candidate = text.slice(0, cuts[i]) + "}}";
+    try {
+      const parsed = JSON.parse(candidate) as { files?: FileMap };
+      if (parsed.files && Object.keys(parsed.files).length > 0) return parsed.files;
+    } catch {
+      // Try the next cut point.
+    }
+  }
+  return null;
+}
+
 async function fixWithStreamingCodeModel(messages: ChatMessage[], temperature: number): Promise<FileMap> {
-  const parts: string[] = [];
-  for await (const chunk of streamLLM(messages, {
-    model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
-    temperature,
-    maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
-    timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
-  })) {
-    parts.push(chunk);
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const parts: string[] = [];
+    for await (const chunk of streamLLM(messages, {
+      model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "gpt-oss:20b",
+      temperature,
+      maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
+      timeout: Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
+    })) {
+      parts.push(chunk);
+    }
+    const content = parts.join("");
+    try {
+      return parseMultiFileJson(content).files;
+    } catch (e) {
+      lastError = e instanceof Error ? e : new Error(String(e));
+      const salvaged = salvageFilesJson(content);
+      if (salvaged) {
+        logger.warn("Recovered complete files from partial fix output", {
+          attempt,
+          fileCount: Object.keys(salvaged).length,
+        });
+        return salvaged;
+      }
+      logger.warn("Fix model output could not be parsed", {
+        attempt,
+        error: lastError.message,
+        contentLength: content.length,
+        contentHead: content.slice(0, 200),
+        contentTail: content.slice(-200),
+      });
+    }
   }
-  const content = parts.join("");
-  try {
-    return parseMultiFileJson(content).files;
-  } catch (e) {
-    logger.warn("Fix model output could not be parsed", {
-      error: e instanceof Error ? e.message : String(e),
-      contentLength: content.length,
-      contentHead: content.slice(0, 200),
-      contentTail: content.slice(-200),
-    });
-    throw e;
-  }
+  throw lastError ?? new LLMError("Fix model returned no usable files");
 }
 
 export async function testFiles(files: FileMap): Promise<{ success: boolean; errors?: string[] }> {
@@ -563,48 +600,34 @@ export async function fixBrokenFiles(
   brokenFilePaths: string[],
   errors: string[]
 ): Promise<FileMap> {
-  const fixed: FileMap = {};
-  const failures: string[] = [];
+  const brokenFiles = Object.fromEntries(
+    Object.entries(allFiles).filter(([path]) => brokenFilePaths.includes(path))
+  );
 
-  // Fix one broken file per request. A single small file keeps the code
-  // model's output short, which makes valid JSON much more reliable.
-  for (const path of brokenFilePaths) {
-    const fileContent = allFiles[path];
-    if (fileContent === undefined) continue;
+  const filesList = Object.entries(brokenFiles)
+    .map(([path, content]) => `File: ${path}\n\`\`\`tsx\n${content}\n\`\`\``)
+    .join("\n\n");
 
-    const fileErrors = errors.filter((e) => e.startsWith(`${path}:`));
-    const errorContext = `Errors to fix:\n${(fileErrors.length > 0 ? fileErrors : errors).join("\n")}`;
+  const errorContext = `Errors to fix:\n${errors.join("\n")}`;
 
-    const messages: ChatMessage[] = [
-      {
-        role: "system",
-        content: `You are an expert TypeScript debugger. Fix ONLY the specific errors listed. Return ONLY the fixed file as JSON:
-{"files": {"${path}": "fixed code here"}}
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content: `You are an expert TypeScript debugger. Fix ONLY the specific errors listed. Return ONLY the fixed files as JSON:
+{"files": {"path/to/file.tsx": "fixed code here"}}
 Rules:
 - Fix TypeScript errors precisely
 - Add 'use client' where React hooks are used without it
-- Keep the file concise so the JSON fits in one response
 - Do not modify files that are not broken
+- Keep each fixed file concise so the JSON fits in one response
 - Return ONLY valid JSON, no markdown fences`,
-      },
-      {
-        role: "user",
-        content: `File: ${path}\n\`\`\`tsx\n${fileContent}\n\`\`\`\n\n${errorContext}\n\nReturn the fixed file as JSON:`,
-      },
-    ];
+    },
+    {
+      role: "user",
+      content: `${filesList}\n\n${errorContext}\n\nReturn fixed files as JSON:`,
+    },
+  ];
 
-    try {
-      const result = await fixWithStreamingCodeModel(messages, 0.1);
-      if (Object.keys(result).length > 0) Object.assign(fixed, result);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      logger.warn("Fix file failed, trying next file", { path, error: msg });
-      failures.push(`${path}: ${msg}`);
-    }
-  }
-
-  if (Object.keys(fixed).length === 0 && failures.length > 0) {
-    throw new LLMError(`Failed to fix broken files: ${failures[0]}`);
-  }
+  const fixed = await fixWithStreamingCodeModel(messages, 0.1);
   return { ...allFiles, ...fixed };
 }
