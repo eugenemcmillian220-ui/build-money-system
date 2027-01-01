@@ -441,7 +441,10 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
     try {
       const { runDeveloperAgent } = await import("@/lib/agents/developer");
       const result = await withTimeout(
-        runDeveloperAgent(state.finalPrompt as string, {
+        // Pass the user request, not the composed prompt. The composed prompt
+        // includes LLM-written example content (e.g. demo emails) which the
+        // PII guard would reject before code generation can start.
+        runDeveloperAgent(row.prompt, {
           mode: "web-app",
           multiFile: true,
           orgId: row.org_id ?? undefined,
