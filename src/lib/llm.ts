@@ -346,10 +346,12 @@ Rules:
 
 REQUIRED OUTPUT SHAPE:
 - Return ONLY valid JSON: {"files": {"path": "content"}}. No markdown fences, no prose.
-- Use the exact paths from spec.fileStructure, including the "src/" prefix.
+- Output at most 8 files total. Pick the most important paths from spec.fileStructure.
+- Use "src/" prefixed paths (for example src/app/page.tsx).
 - You MUST include src/app/layout.tsx and src/app/page.tsx with a visible landing page UI.
 - You MUST include at least one React component under src/components/.
-${requiredPaths ? `- Target file paths: ${requiredPaths}` : ""}`;
+- Keep each file short so the whole JSON fits in 8192 tokens.
+${requiredPaths ? `- Suggested paths: ${requiredPaths}` : ""}`;
 
   const specJson = JSON.stringify(spec, null, 2);
   const messages: ChatMessage[] = [
@@ -373,7 +375,7 @@ ${requiredPaths ? `- Target file paths: ${requiredPaths}` : ""}`;
       for await (const chunk of streamLLM(messages, {
         model: STAGE_PREFERRED_MODELS["codegen"] || process.env.OLLAMA_CODE_MODEL || "kimi-k2.7-code",
         temperature: attempt === 1 ? 0.7 : 0.5,
-        maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 16384),
+        maxTokens: Number(process.env.OLLAMA_CODEGEN_MAX_TOKENS ?? 8192),
         timeout: options.timeout ?? Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000),
       })) {
         content += chunk;
