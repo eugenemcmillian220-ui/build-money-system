@@ -22,7 +22,10 @@ async function getClientIp(): Promise<string> {
 }
 
 async function ensurePersonalOrg(supabase: SupabaseClient, user: User, email: string) {
-  const { data: orgs } = await supabase
+  // Signup runs before the email is confirmed, so there is no user session yet.
+  // Use the service-role client when available so RLS does not block org creation.
+  const db: SupabaseClient = (supabaseAdmin as SupabaseClient | null) ?? supabase;
+  const { data: orgs } = await db
     .from("org_members")
     .select("org_id")
     .eq("user_id", user.id);
@@ -45,7 +48,7 @@ async function ensurePersonalOrg(supabase: SupabaseClient, user: User, email: st
       insertPayload.credit_balance = ADMIN_CREDIT_BALANCE;
     }
 
-    const { data: newOrg, error: insertError } = await supabase
+    const { data: newOrg, error: insertError } = await db
       .from("organizations")
       .insert(insertPayload)
       .select()
@@ -57,7 +60,7 @@ async function ensurePersonalOrg(supabase: SupabaseClient, user: User, email: st
     }
 
     if (newOrg) {
-      const { error: memberError } = await supabase.from("org_members").insert({
+      const { error: memberError } = await db.from("org_members").insert({
         org_id: newOrg.id,
         user_id: user.id,
         role: "owner",
