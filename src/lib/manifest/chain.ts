@@ -1,19 +1,40 @@
 import "server-only";
 import { after } from "next/server";
-import type { StageName } from "./stages";
 import { withStageTimeout } from "@/lib/pipeline-timeout";
-import { failManifestation } from "./store";
+import { nextStage, type StageName } from "./stages-order";
+import { StagePausedError } from "./lifecycle";
+import { handleStageFailure } from "./failures";
+import {
+  appendLog,
+  claimStageDispatch,
+  markPaused,
+  setPendingStage,
+} from "./store";
 
 /**
  * Timeout when dispatching a stage trigger to the external worker.
  *
- * The Railway `/run-manifest` endpoint currently waits for the downstream
+ * The Railway `/run-manifest` endpoint waits for the downstream
  * `/api/manifest/worker` callback before returning 202, so a tiny timeout here
  * causes false failures and fallback execution in-app.
  */
-const MANIFEST_STAGE_TIMEOUT_MS = Number(process.env.MANIFEST_STAGE_TIMEOUT_MS ?? 310_000);
-const MANIFEST_STAGE_MAX_RETRIES = 3;
-const MANIFEST_STAGE_RETRY_BASE_MS = 500;
+function stageTimeoutMs(): number {
+  return Number(process.env.MANIFEST_STAGE_TIMEOUT_MS ?? 310_000);
+}
+function stageMaxRetries(): number {
+  const parsed = parseInt(process.env.MANIFEST_STAGE_MAX_RETRIES ?? "3", 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3;
+}
+function stageRetryBaseMs(): number {
+  const parsed = parseInt(process.env.MANIFEST_STAGE_RETRY_BASE_MS ?? "500", 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 500;
+}
+
+/** How long a queued stage waits before the sweeper re-dispatches it. */
+function dispatchGraceMs(): number {
+  const parsed = parseInt(process.env.MANIFEST_DISPATCH_GRACE_MS ?? "", 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30_000;
+}
 
 function getWorkerBaseUrl(): string | null {
   const configured =
@@ -48,12 +69,12 @@ export function resolvePublicBaseUrl(fallbackOrigin: string): string {
   return fallbackOrigin.replace(/\/+$/, "");
 }
 
-function getStageRunnerFallback() {
-  return import("./stages");
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
 
 async function runStageDirectly(stage: StageName, jobId: string, baseUrl: string): Promise<void> {
-  const stages = await getStageRunnerFallback();
+  const stages = await import("./stages");
 
   const RUNNERS: Record<StageName, (id: string, base: string) => Promise<void>> = {
     "intent-classify": stages.runIntentClassifyStage,
@@ -71,6 +92,7 @@ async function runStageDirectly(stage: StageName, jobId: string, baseUrl: string
     "polish-launch": stages.runPolishLaunchStage,
     polish: stages.runPolishStage,
     "polish-parallel": stages.runPolishParallelStage,
+    "verify-build": stages.runVerifyBuildStage,
     persist: stages.runPersistStage,
   };
 
@@ -82,10 +104,32 @@ async function runStageDirectly(stage: StageName, jobId: string, baseUrl: string
 
   await runner(jobId, baseUrl);
 
-  const next = stages.nextStage[stage];
+  const next = nextStage[stage];
   if (next) {
     triggerStage(baseUrl, next, jobId);
   }
+}
+
+class DispatchError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "DispatchError";
+  }
+}
+
+/** Fetch the worker and turn transient HTTP responses into errors so the retry loop runs. */
+async function dispatchWithRetryableErrors(
+  baseUrl: string,
+  stage: StageName,
+  jobId: string,
+  workerSecret: string,
+): Promise<Response> {
+  const res = await dispatchStageFetch(baseUrl, stage, jobId, workerSecret);
+  if (res.status === 408 || res.status === 429 || res.status >= 500) {
+    const body = await res.text().catch(() => "");
+    throw new DispatchError(res.status, body || `HTTP ${res.status}`);
+  }
+  return res;
 }
 
 async function dispatchStageFetch(baseUrl: string, stage: StageName, jobId: string, workerSecret: string): Promise<Response> {
@@ -114,91 +158,206 @@ async function dispatchStageFetch(baseUrl: string, stage: StageName, jobId: stri
 }
 
 /**
- * Fire-and-forget the next stage using Next.js's `after()` primitive so the
- * outbound fetch survives after the response is sent to the caller. On Vercel,
- * a bare detached fetch can be torn down before the request headers are
- * flushed once the handler returns — `after()` tells the runtime to keep the
- * sandbox alive until the callback resolves.
- *
- * In development (NODE_ENV !== "production"), the `after()` fetch times out
- * because the worker route runs in the same process. Instead, we directly
- * import and call the stage runner function, then chain to the next stage.
- *
- * In production, setting `WORKER_BASE_URL` (or `RAILWAY_PUBLIC_DOMAIN`) sends
- * stage triggers to the Railway worker `/run-manifest` endpoint. Without that
- * setting, the pipeline keeps the existing Vercel worker-route behavior.
- *
- * `WORKER_SHARED_SECRET` authenticates inter-stage calls so worker endpoints
- * cannot be invoked externally.
+ * Inline fallback is off in production by default. Heavy stages must not run
+ * inside the web instance's `after()` hook, where a restart kills them. Set
+ * MANIFEST_INLINE_FALLBACK=true only to opt back in for an emergency.
+ */
+function inlineFallbackEnabled(): boolean {
+  return process.env.MANIFEST_INLINE_FALLBACK === "true";
+}
+
+async function runStageDirectlyGuarded(stage: StageName, jobId: string, baseUrl: string): Promise<void> {
+  try {
+    await runStageDirectly(stage, jobId, baseUrl);
+  } catch (err) {
+    if (err instanceof StagePausedError) {
+      if (err.retryDelayMs > 0) {
+        await sleep(err.retryDelayMs);
+        await runTrigger(baseUrl, stage, jobId);
+      }
+      return;
+    }
+    console.error(`[manifest/chain] direct runner ${stage} failed for job ${jobId}:`, err);
+    const paused = await handleStageFailure(jobId, stage, err);
+    if (paused.retryDelayMs > 0) {
+      await sleep(paused.retryDelayMs);
+      await runTrigger(baseUrl, stage, jobId);
+    }
+  }
+}
+
+async function handleDispatchFailure(
+  baseUrl: string,
+  stage: StageName,
+  jobId: string,
+  status: number,
+  message: string,
+  attempts: number,
+): Promise<void> {
+  if (inlineFallbackEnabled()) {
+    console.info(`[manifest/chain] inline fallback for stage ${stage} (job ${jobId})`);
+    await appendLog(jobId, "warn", `Worker unavailable for stage "${stage}"; running it inline as configured.`);
+    await runStageDirectlyGuarded(stage, jobId, baseUrl);
+    return;
+  }
+
+  // Configuration and auth errors will not heal by retrying. Pause the job
+  // without refunding so it can resume after the config is fixed.
+  const permanent = status >= 400 && status < 500 && status !== 408 && status !== 429;
+  if (permanent) {
+    await markPaused(
+      jobId,
+      stage,
+      `Worker rejected stage "${stage}" with HTTP ${status}: ${message.slice(0, 200)}. Fix the worker configuration, then resume the job.`,
+    );
+    return;
+  }
+
+  // Keep the stage queued in the database. The dispatcher sweep re-sends it even
+  // if this web instance dies before the next attempt.
+  await setPendingStage(jobId, stage, new Date(Date.now() + dispatchGraceMs()).toISOString(), attempts);
+  await appendLog(
+    jobId,
+    "warn",
+    `Worker dispatch for stage "${stage}" failed (${message.slice(0, 200)}). Stage stays queued for retry. Credits are kept.`,
+  );
+}
+
+async function runTrigger(
+  baseUrl: string,
+  stage: StageName,
+  jobId: string,
+  alreadyClaimed: boolean = false,
+): Promise<void> {
+  if (process.env.NODE_ENV !== "production") {
+    await runStageDirectlyGuarded(stage, jobId, baseUrl);
+    return;
+  }
+
+  const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.RAILWAY_INTERNAL_SECRET;
+  if (!workerSecret) {
+    console.error(`[manifest/chain] WORKER_SHARED_SECRET or RAILWAY_INTERNAL_SECRET is not set — stage "${stage}" for job ${jobId} will not run in production!`);
+    await appendLog(jobId, "error", `Pipeline trigger failed at "${stage}": WORKER_SHARED_SECRET is not configured.`);
+    await markPaused(
+      jobId,
+      stage,
+      `Pipeline trigger failed at "${stage}": WORKER_SHARED_SECRET is not configured in production.`,
+    );
+    return;
+  }
+
+  // Dispatcher ownership: only one caller may send this stage. The claim is a
+  // single row-locked SQL function, so overlapping timers and status polls
+  // cannot both dispatch.
+  let dispatchAttempts = 1;
+  if (!alreadyClaimed) {
+    try {
+      const claim = await claimStageDispatch(jobId, stage, {
+        requireDue: false,
+        graceMs: dispatchGraceMs(),
+      });
+      if (!claim.claimed) {
+        console.info(
+          `[manifest/chain] skipping dispatch for stage ${stage} (job ${jobId}): ${claim.reason ?? "already claimed"}`,
+        );
+        return;
+      }
+      dispatchAttempts = Math.max(claim.attempts, 1);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[manifest/chain] could not claim dispatch lock for stage ${stage} (job ${jobId}):`, err);
+      await appendLog(jobId, "error", `Could not claim the dispatcher lock for stage "${stage}": ${message}`).catch(() => {});
+      return;
+    }
+  }
+
+  const workerBaseUrl = getWorkerBaseUrl();
+  if (workerBaseUrl) {
+    console.info(`[manifest/chain] dispatching ${stage} for job ${jobId} to Render worker ${workerBaseUrl}`);
+  }
+
+  try {
+    const res = await withStageTimeout(
+      () => dispatchWithRetryableErrors(baseUrl, stage, jobId, workerSecret),
+      {
+        stage: `triggerStage-${stage}`,
+        budgetMs: stageTimeoutMs(),
+        maxRetries: stageMaxRetries(),
+        retryBaseMs: stageRetryBaseMs(),
+        onAttempt: (attempt, err) => {
+          if (err) {
+            console.warn(`[manifest/chain] triggerStage-${stage} attempt ${attempt} failed: ${err.message}`);
+            void appendLog(
+              jobId,
+              "warn",
+              `Dispatch attempt ${attempt - 1} for stage "${stage}" failed: ${err.message}; retrying.`,
+            ).catch(() => {});
+          }
+        },
+      },
+    );
+
+    if (res.ok) return;
+
+    const errorBody = await res.text().catch(() => "No error body");
+    console.error(
+      `[manifest/chain] trigger ${stage} returned HTTP ${res.status} for job ${jobId}. Body: ${errorBody}`,
+    );
+    await appendLog(
+      jobId,
+      "error",
+      `Worker dispatch for stage "${stage}" returned HTTP ${res.status}: ${errorBody.slice(0, 300)}`,
+    );
+    await handleDispatchFailure(baseUrl, stage, jobId, res.status, errorBody, dispatchAttempts);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const status = err instanceof DispatchError ? err.status : 0;
+    console.error(`[manifest/chain] trigger ${stage} failed for job ${jobId}:`, err);
+    await appendLog(jobId, "error", `Worker dispatch for stage "${stage}" failed: ${message}`);
+    await handleDispatchFailure(baseUrl, stage, jobId, status, message, dispatchAttempts);
+  }
+}
+
+/**
+ * Queue and dispatch a stage. Uses Next.js `after()` so the outbound fetch
+ * survives after the response is sent. In development it runs the stage
+ * directly. In production it dispatches to the worker; when dispatch fails the
+ * stage stays marked pending in the database and the sweeper retries it.
  */
 export function triggerStage(
   baseUrl: string,
   stage: StageName,
   jobId: string,
 ): void {
-  if (process.env.NODE_ENV !== "production") {
-    after(async () => {
-      try {
-        await runStageDirectly(stage, jobId, baseUrl);
-      } catch (err) {
-        console.error(`[manifest/chain] dev runner ${stage} failed for job ${jobId}:`, err);
-      }
-    });
-    return;
-  }
-
   after(async () => {
-    try {
-      const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.RAILWAY_INTERNAL_SECRET;
-      if (!workerSecret) {
-        console.error(`[manifest/chain] WORKER_SHARED_SECRET or RAILWAY_INTERNAL_SECRET is not set — stage "${stage}" for job ${jobId} will not run in production!`);
-        await failManifestation(
-          jobId,
-          `Pipeline trigger failed at ${stage}: WORKER_SHARED_SECRET is not configured in production.`,
-        );
-        return;
-      }
+    await runTrigger(baseUrl, stage, jobId);
+  });
+}
 
-      const workerBaseUrl = getWorkerBaseUrl();
-      if (workerBaseUrl) {
-        console.info(`[manifest/chain] dispatching ${stage} for job ${jobId} to Render worker ${workerBaseUrl}`);
-      }
+/**
+ * Dispatch a stage whose dispatcher lock is already held by the caller (for
+ * example the pending sweep or stale reaper). Skips the claim step so the
+ * atomic claim is not attempted twice.
+ */
+export function dispatchClaimedStage(
+  baseUrl: string,
+  stage: StageName,
+  jobId: string,
+): void {
+  after(async () => {
+    await runTrigger(baseUrl, stage, jobId, true);
+  });
+}
 
-      const res = await withStageTimeout(
-        () => dispatchStageFetch(baseUrl, stage, jobId, workerSecret),
-        {
-          stage: `triggerStage-${stage}`,
-          budgetMs: MANIFEST_STAGE_TIMEOUT_MS,
-          maxRetries: MANIFEST_STAGE_MAX_RETRIES,
-          retryBaseMs: MANIFEST_STAGE_RETRY_BASE_MS,
-          onAttempt: (attempt, err) => {
-            if (err) {
-              console.warn(`[manifest/chain] triggerStage-${stage} attempt ${attempt} failed: ${err.message}`);
-            }
-          },
-        }
-      );
-
-      if (!res.ok) {
-        const errorBody = await res.text().catch(() => "No error body");
-        console.error(
-          `[manifest/chain] trigger ${stage} returned HTTP ${res.status} for job ${jobId}. Body: ${errorBody}`,
-        );
-        console.info(`[manifest/chain] attempting fallback direct call for stage ${stage} (job ${jobId})`);
-        await runStageDirectly(stage, jobId, baseUrl);
-      }
-      } catch (err) {
-        console.error(`[manifest/chain] trigger ${stage} failed for job ${jobId}:`, err);
-        try {
-          console.info(`[manifest/chain] fetch error, attempting fallback direct call for stage ${stage} (job ${jobId})`);
-          await runStageDirectly(stage, jobId, baseUrl);
-        } catch (fallbackErr) {
-          console.error(`[manifest/chain] fallback also failed for stage ${stage} (job ${jobId}):`, fallbackErr);
-          await failManifestation(
-            jobId,
-            `Pipeline trigger failed at ${stage}: ${((fallbackErr as Error)?.message || (err as Error)?.message || "unknown error")}`,
-          );
-        }
-      }
+/** Dispatch a stage after a delay. Used for auto-resume backoff. */
+export function scheduleStage(
+  baseUrl: string,
+  stage: StageName,
+  jobId: string,
+  delayMs: number,
+): void {
+  after(async () => {
+    if (delayMs > 0) await sleep(delayMs);
+    await runTrigger(baseUrl, stage, jobId);
   });
 }

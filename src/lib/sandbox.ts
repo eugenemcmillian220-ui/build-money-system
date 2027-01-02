@@ -338,7 +338,10 @@ export class CodeSandbox {
   /**
    * Verify a set of files by building them in a Render Sandbox.
    */
-  async verifyProject(files: Record<string, string>): Promise<SandboxResult> {
+  async verifyProject(
+    files: Record<string, string>,
+    options: { timeoutMs?: number } = {},
+  ): Promise<SandboxResult> {
     const fileCount = Object.keys(files).length;
     if (fileCount === 0) {
       return {
@@ -384,7 +387,8 @@ export class CodeSandbox {
         command = "echo 'No package.json — files uploaded successfully'";
       }
 
-      const result = await this.exec(sandboxId, ownerId, command);
+      const execTimeoutMs = options.timeoutMs ?? 180_000;
+      const result = await this.exec(sandboxId, ownerId, command, execTimeoutMs);
 
       if (result.exitCode === 0) {
         return {

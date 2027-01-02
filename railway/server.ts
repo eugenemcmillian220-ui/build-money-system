@@ -47,7 +47,16 @@ function workerSecretCheck(req: express.Request, res: express.Response): boolean
 // ─── Health / ready / metrics ─────────────────────────────────────────────────
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', inFlight, maxConcurrent: MAX_CONCURRENT, timestamp: new Date().toISOString() });
+  const secret = getSecret();
+  res.json({
+    status: 'ok',
+    version: (process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA || 'dev').slice(0, 7),
+    secretConfigured: Boolean(secret),
+    appUrl: (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim() || null,
+    inFlight,
+    maxConcurrent: MAX_CONCURRENT,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.get('/ready', (_req, res) => {
@@ -208,6 +217,31 @@ app.post('/pipeline/execute', async (req, res) => {
     })
     .finally(() => { inFlight--; });
 });
+
+if (!getSecret()) {
+  console.error('[worker] WARNING: WORKER_SHARED_SECRET / RAILWAY_INTERNAL_SECRET is not set. All stage callbacks will be rejected with 503.');
+}
+
+// Timer: call the web app's manifest maintenance endpoint so stalled jobs resume
+// and queued stages are re-dispatched even when no user polls job status.
+const CRON_SECRET = process.env.CRON_SECRET;
+const MAINTENANCE_URL = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+if (CRON_SECRET && MAINTENANCE_URL) {
+  const INTERVAL_MS = Number(process.env.WORKER_MAINTENANCE_INTERVAL_MS ?? 120_000);
+  setInterval(async () => {
+    try {
+      const res = await fetch(`${MAINTENANCE_URL}/api/cron/manifest`, {
+        headers: { Authorization: `Bearer ${CRON_SECRET}` },
+      });
+      if (!res.ok) console.warn('[worker] manifest maintenance returned HTTP ' + res.status);
+    } catch (err) {
+      console.warn('[worker] manifest maintenance failed:', err instanceof Error ? err.message : String(err));
+    }
+  }, INTERVAL_MS).unref();
+  console.log('Manifest maintenance timer enabled every ' + INTERVAL_MS + 'ms -> ' + MAINTENANCE_URL + '/api/cron/manifest');
+} else {
+  console.warn('[worker] Manifest maintenance timer disabled (set CRON_SECRET and NEXT_PUBLIC_APP_URL).');
+}
 
 const PORT = Number(process.env.PORT || 3001);
 app.listen(PORT, '0.0.0.0', () => {

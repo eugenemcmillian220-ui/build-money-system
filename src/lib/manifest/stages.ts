@@ -12,11 +12,12 @@ import { withTimeout, StageTimeoutError } from "@/lib/pipeline-timeout";
 import { fallbackOutline, fallbackDetails, fallbackFileMap } from "@/lib/template-fallback";
 import {
   appendLog,
-  failManifestation,
   loadManifestation,
   setStage,
   type ManifestationRow,
 } from "./store";
+import { handleStageFailure } from "./failures";
+import { nextStage, type StageName } from "./stages-order";
 
 
 
@@ -148,8 +149,7 @@ export async function runIntentClassifyStage(jobId: string, _baseUrl: string): P
     });
     await setStage(jobId, "intent-classify", { state: nextState }, `Classification complete (${builderType} mode) → scouting strategy...`);
   } catch (err) {
-    await failManifestation(jobId, `Intent-classify stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "intent-classify", err);
   }
 }
 
@@ -198,8 +198,7 @@ export async function runIntentScoutStage(jobId: string, _baseUrl: string): Prom
     });
     await setStage(jobId, "intent-scout", { state: nextState }, "Strategy drafted → architecting...");
   } catch (err) {
-    await failManifestation(jobId, `Intent-scout stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "intent-scout", err);
   }
 }
 
@@ -291,8 +290,7 @@ USER REQUEST: "${row.prompt}"
     });
     await setStage(jobId, "intent-architect", { state: nextState }, "Architecture complete → planning outline...");
   } catch (err) {
-    await failManifestation(jobId, `Intent-architect stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "intent-architect", err);
   }
 }
 
@@ -351,8 +349,7 @@ export async function runPlanOutlineStage(jobId: string, _baseUrl: string): Prom
     });
     await setStage(jobId, "plan-outline", { state: nextState }, "Outline complete → detailing components...");
   } catch (err) {
-    await failManifestation(jobId, `Plan-outline stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "plan-outline", err);
   }
 }
 
@@ -403,8 +400,7 @@ export async function runPlanDetailsStage(jobId: string, _baseUrl: string): Prom
     });
     await setStage(jobId, "plan-details", { state: nextState }, "Planning complete → building code...");
   } catch (err) {
-    await failManifestation(jobId, `Plan-details stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "plan-details", err);
   }
 }
 
@@ -524,8 +520,7 @@ export async function runGenerateBuildCodeStage(jobId: string, _baseUrl: string)
     });
     await setStage(jobId, "generate-build-code", { state: nextState }, "Code built → running fix passes...");
   } catch (err) {
-    await failManifestation(jobId, `Generate-build-code stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "generate-build-code", err);
   }
 }
 
@@ -635,8 +630,7 @@ export async function runGenerateBuildFixStage(jobId: string, _baseUrl: string):
     });
     await setStage(jobId, "generate-build-fix", { state: nextState, project_id: initialProject.id }, "Build complete → polishing...");
   } catch (err) {
-    await failManifestation(jobId, `Generate-build-fix stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "generate-build-fix", err);
   }
 }
 
@@ -666,7 +660,9 @@ async function safeAgent<T>(name: string, jobId: string, fallback: T, fn: () => 
   const start = Date.now();
   try {
     const result = await withTimeout(fn(), AGENT_CALL_TIMEOUT_MS, `${name} agent`);
-    logger.debug("Agent completed", { agent: name, jobId, durationMs: Date.now() - start });
+    const elapsed = Date.now() - start;
+    logger.debug("Agent completed", { agent: name, jobId, durationMs: elapsed });
+    await appendLog(jobId, "info", `${name} agent completed in ${elapsed}ms.`).catch(() => {});
     return result;
   } catch (err) {
     const elapsed = Date.now() - start;
@@ -811,8 +807,7 @@ export async function runPolishAnalyzeStage(jobId: string, _baseUrl: string): Pr
     });
     await setStage(jobId, "polish-analyze", { state: nextState }, "Analysis complete → launching...");
   } catch (err) {
-    await failManifestation(jobId, `Polish-analyze stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "polish-analyze", err);
   }
 }
 
@@ -867,8 +862,7 @@ export async function runPolishLaunchStage(jobId: string, _baseUrl: string): Pro
     });
     await setStage(jobId, "polish-launch", { state: nextState }, "Polish complete → persisting...");
   } catch (err) {
-    await failManifestation(jobId, `Polish-launch stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "polish-launch", err);
   }
 }
 
@@ -1048,8 +1042,7 @@ export async function runPolishParallelStage(jobId: string, _baseUrl: string): P
     });
     await setStage(jobId, "polish-parallel", { state: nextState }, "Polish complete → persisting...");
   } catch (err) {
-    await failManifestation(jobId, `Polish-parallel stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "polish-parallel", err);
   }
 }
 
@@ -1166,44 +1159,127 @@ export async function runPersistStage(jobId: string, _baseUrl: string): Promise<
       "Manifestation complete. Empire initialized in database.",
     );
   } catch (err) {
-    await failManifestation(jobId, `Persist stage failed: ${(err as Error).message}`);
-    throw err;
+    throw await handleStageFailure(jobId, "persist", err);
   }
 }
 
-export type StageName =
-  | "intent-classify"
-  | "intent-scout"
-  | "intent-architect"
-  | "intent"
-  | "generate"
-  | "generate-plan"
-  | "plan-outline"
-  | "plan-details"
-  | "generate-build-code"
-  | "generate-build-fix"
-  | "generate-build"
-  | "polish-analyze"
-  | "polish-launch"
-  | "polish"
-  | "persist"
-  | "polish-parallel";
+/** Build gate is opt-in. The fix stage already builds once, so a second full
+ *  sandbox build is off by default to keep this stage well inside the 300s
+ *  worker limit. */
+function buildGateEnabled(): boolean {
+  const value = (process.env.MANIFEST_BUILD_GATE ?? "").trim().toLowerCase();
+  return value === "true" || value === "1" || value === "yes";
+}
 
-export const nextStage: Record<StageName, StageName | null> = {
-  "intent-classify": "intent-scout",
-  "intent-scout": "intent-architect",
-  "intent-architect": "plan-outline",
-  intent: "plan-outline",
-  "plan-outline": "plan-details",
-  "plan-details": "generate-build-code",
-  "generate-plan": "generate-build-code",
-  "generate-build-code": "generate-build-fix",
-  "generate-build-fix": "polish-parallel",
-  "generate-build": "polish-parallel",
-  generate: "polish-parallel",
-  "polish-analyze": "polish-launch",
-  "polish-launch": "persist",
-  polish: "persist",
-  "polish-parallel": "persist",
-  persist: null,
-};
+/** Hard cap for the optional sandbox build gate. */
+function buildGateTimeoutMs(): number {
+  const parsed = parseInt(process.env.MANIFEST_BUILD_GATE_TIMEOUT_MS ?? "", 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 90_000;
+  return Math.min(parsed, 120_000);
+}
+
+/**
+ * verify-build: opt-in build gate after polish and before persist.
+ *
+ * Default: skipped (the fix stage already ran a sandbox build). When
+ * MANIFEST_BUILD_GATE=true it runs at most ONE sandbox build, capped by
+ * MANIFEST_BUILD_GATE_TIMEOUT_MS (default 90s, max 120s). On failure it runs
+ * one bounded fix pass and does NOT rebuild, so it cannot run two full builds
+ * or hang the 300s worker. Timeouts and sandbox errors are logged and the
+ * pipeline continues. Set MANIFEST_BUILD_GATE_STRICT=true to fail the stage on
+ * a failed build (not on a timeout).
+ */
+export async function runVerifyBuildStage(jobId: string, _baseUrl: string): Promise<void> {
+  const row = await loadManifestation(jobId);
+  if (!row) return;
+
+  try {
+    await setStage(jobId, "verify-build", { status: "running" }, "Checking build gate...");
+    const state = row.state as StageState;
+    let files = state.files as Record<string, string>;
+
+    if (!buildGateEnabled()) {
+      await appendLog(jobId, "info", "Build gate skipped (opt-in via MANIFEST_BUILD_GATE=true). Using the fix-stage build result.");
+      await setStage(jobId, "verify-build", {}, "Build gate skipped → persisting...");
+      return;
+    }
+
+    const budgetMs = buildGateTimeoutMs();
+    const fixBudgetMs = Math.min(AGENT_CALL_TIMEOUT_MS, 60_000);
+    const { codeSandbox } = await import("@/lib/sandbox");
+    const { fixBrokenFiles } = await import("@/lib/llm");
+
+    await appendLog(jobId, "info", `Build gate enabled — one sandbox build, ${Math.round(budgetMs / 1000)}s cap.`);
+
+    let result: { success: boolean; buildOutput: string; typeErrors: string[]; runtimeErrors: string[] } | null = null;
+    let gateError: string | null = null;
+    try {
+      result = await withTimeout(
+        codeSandbox.verifyProject(files, { timeoutMs: budgetMs }),
+        budgetMs,
+        "verify-build sandbox build",
+      );
+    } catch (err) {
+      gateError = (err as Error).message;
+      await appendLog(jobId, "warn", `Build gate skipped after timeout or sandbox error (${gateError}). Persisting without a second build.`);
+    }
+
+    let fixedFiles = 0;
+    let errors: string[] = [];
+
+    if (result) {
+      errors = [...result.typeErrors, ...result.runtimeErrors];
+      if (!result.success && errors.length > 0) {
+        await appendLog(jobId, "warn", `Build gate failed with ${errors.length} error(s). Running one fix pass (no rebuild).`);
+        const brokenPaths = errors
+          .map((e) => e.split(":")[0].trim())
+          .filter((p) => p.endsWith(".ts") || p.endsWith(".tsx"));
+        try {
+          const fixed = await withTimeout(
+            fixBrokenFiles(files, brokenPaths.length > 0 ? brokenPaths : Object.keys(files), errors),
+            fixBudgetMs,
+            "fixBrokenFiles(verify-build)",
+          );
+          fixedFiles = Object.keys(fixed).length;
+          files = fixed;
+        } catch (fixErr) {
+          await appendLog(jobId, "warn", `Build gate fix pass failed: ${(fixErr as Error).message}`);
+        }
+      }
+    }
+
+    const verification = {
+      success: result ? result.success : false,
+      skipped: !result,
+      ranAt: new Date().toISOString(),
+      durationCapMs: budgetMs,
+      fixedFiles,
+      errors: errors.slice(0, 10),
+      error: gateError,
+      buildOutput: result ? result.buildOutput.slice(0, 1000) : "",
+      rebuiltAfterFix: false,
+    };
+
+    if (result?.success) {
+      await appendLog(jobId, "info", `Build gate passed for ${Object.keys(files).length} files.`);
+    } else if (result) {
+      await appendLog(jobId, "warn", `Build gate failed: ${errors[0] ?? "unknown error"}${fixedFiles > 0 ? `. Applied fixes to ${fixedFiles} files; rebuild skipped.` : ""}`);
+      if (process.env.MANIFEST_BUILD_GATE_STRICT === "true") {
+        throw new Error(`Build gate failed: ${errors[0] ?? "unknown error"}`);
+      }
+    }
+
+    const nextState = mergeState(row, { files, verification });
+    await setStage(
+      jobId,
+      "verify-build",
+      { state: nextState },
+      result?.success ? "Build gate passed → persisting..." : "Build gate finished with warnings → persisting...",
+    );
+  } catch (err) {
+    throw await handleStageFailure(jobId, "verify-build", err);
+  }
+}
+
+export { nextStage };
+export type { StageName };

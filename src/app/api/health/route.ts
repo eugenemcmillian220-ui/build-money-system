@@ -77,6 +77,60 @@ export async function GET() {
     checks["ai_providers"] = { ok: false, message: "Failed to check AI providers" };
   }
 
+  // 5. Worker config and reachability. The worker does not auto-deploy on web
+  // pushes, so a version mismatch is reported here to catch drift early.
+  const workerBase = (
+    process.env.RENDER_WORKER_URL ||
+    process.env.WORKER_BASE_URL ||
+    process.env.RENDER_BACKEND_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const webVersion = (process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA)?.slice(0, 7) || "dev";
+  const workerSecretSet = Boolean(process.env.WORKER_SHARED_SECRET || process.env.RAILWAY_INTERNAL_SECRET);
+  checks["worker_config"] = {
+    ok: workerSecretSet,
+    message: workerSecretSet
+      ? `Worker URL: ${workerBase || "not set"} | secret configured`
+      : "WORKER_SHARED_SECRET is not set",
+  };
+  if (!workerBase) {
+    checks["worker"] = { ok: false, message: "RENDER_WORKER_URL / WORKER_BASE_URL not set" };
+  } else {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      let res: Response;
+      try {
+        res = await fetch(`${workerBase}/health`, { cache: "no-store", signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) {
+        checks["worker"] = { ok: false, message: `Worker health returned HTTP ${res.status}` };
+      } else {
+        const body = (await res.json().catch(() => ({}))) as {
+          version?: string;
+          secretConfigured?: boolean;
+        };
+        const workerVersion = body.version || "unknown";
+        const match = workerVersion === "unknown" || webVersion === "dev" || workerVersion === webVersion;
+        checks["worker"] = {
+          ok: match && body.secretConfigured !== false,
+          message: match
+            ? `Worker reachable | version ${workerVersion}${body.secretConfigured === false ? " | secret missing on worker" : ""}`
+            : `Worker version ${workerVersion} does not match web version ${webVersion}. Redeploy the worker.`,
+        };
+      }
+    } catch (err) {
+      checks["worker"] = {
+        ok: false,
+        message: `Worker unreachable: ${(err as Error).message}`,
+      };
+    }
+  }
+
   // Overall status
   const allOk = Object.values(checks).every((c) => c.ok);
   const someOk = Object.values(checks).some((c) => c.ok);
@@ -89,7 +143,7 @@ export async function GET() {
   const health: HealthStatus = {
     status,
     timestamp: new Date().toISOString(),
-    version: (process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA)?.slice(0, 7) || "dev",
+    version: webVersion,
     checks,
   };
 
