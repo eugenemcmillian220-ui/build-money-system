@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { loadManifestation } from "@/lib/manifest/store";
 import { userCanAccessOrg } from "@/lib/manifest/org-access";
+import { resolvePublicBaseUrl } from "@/lib/manifest/chain";
+import { runManifestMaintenance } from "@/lib/manifest/maintenance";
+import {
+  isCancelledState,
+  readCheckpoints,
+  readPending,
+  readStageTimings,
+  resolveResumeStage,
+} from "@/lib/manifest/lifecycle";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +22,12 @@ export async function GET(request: NextRequest) {
 
   const id = new URL(request.url).searchParams.get("id");
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
+
+  // Resume stalled jobs from their failed stage and re-dispatch queued stages.
+  const baseUrl = resolvePublicBaseUrl(new URL(request.url).origin);
+  await runManifestMaintenance(baseUrl).catch((err) => {
+    console.warn("[manifest/status] maintenance failed:", err);
+  });
 
   const row = await loadManifestation(id);
   if (!row) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -33,6 +48,9 @@ export async function GET(request: NextRequest) {
   const state = (row.state ?? {}) as Record<string, unknown>;
   const files = (state.files ?? null) as Record<string, string> | null;
   const spec = state.spec as { name?: string; features?: string[] } | undefined;
+  const cancelled = isCancelledState(state);
+  const failedStage = resolveResumeStage(state, row.current_stage);
+  const resumable = row.status === "error" && !cancelled && Boolean(failedStage);
 
   return NextResponse.json({
     id: row.id,
@@ -45,5 +63,11 @@ export async function GET(request: NextRequest) {
     updated_at: row.updated_at,
     files: files ?? undefined,
     spec: spec ? { name: spec.name, featureCount: spec.features?.length } : undefined,
+    cancelled,
+    resumable,
+    failed_stage: resumable ? failedStage : null,
+    checkpoints: readCheckpoints(state),
+    stage_timings: readStageTimings(state),
+    pending_stage: readPending(state),
   });
 }

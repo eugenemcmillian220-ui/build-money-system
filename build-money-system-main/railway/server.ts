@@ -10,8 +10,8 @@ process.on('unhandledRejection', (r) => { console.error('[FATAL] Unhandled rejec
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-const allowedOrigin = process.env.NEXT_PUBLIC_APP_URL || process.env.VERCEL_APP_URL
-  || (process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : undefined) || '*';
+const allowedOrigin = process.env.NEXT_PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL
+  || (process.env.RENDER_EXTERNAL_HOSTNAME ? 'https://' + process.env.RENDER_EXTERNAL_HOSTNAME : undefined) || '*';
 app.use(cors({ origin: allowedOrigin, methods: ['POST', 'GET'] }));
 
 const MAX_CONCURRENT = Number(process.env.WORKER_MAX_CONCURRENCY ?? 3);
@@ -47,7 +47,16 @@ function workerSecretCheck(req: express.Request, res: express.Response): boolean
 // ─── Health / ready / metrics ─────────────────────────────────────────────────
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', inFlight, maxConcurrent: MAX_CONCURRENT, timestamp: new Date().toISOString() });
+  const secret = getSecret();
+  res.json({
+    status: 'ok',
+    version: (process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA || 'dev').slice(0, 7),
+    secretConfigured: Boolean(secret),
+    appUrl: (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim() || null,
+    inFlight,
+    maxConcurrent: MAX_CONCURRENT,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.get('/ready', (_req, res) => {
@@ -71,17 +80,26 @@ app.get('/metrics', (_req, res) => {
   });
 });
 
-// ─── /run-manifest — Vercel manifest pipeline stage dispatch ─────────────────
-// Vercel chain.ts sends: POST /run-manifest
+// ─── /run-manifest — manifest pipeline stage dispatch ────────────────────────
+// App chain.ts sends: POST /run-manifest
 //   headers: X-Worker-Secret, Idempotency-Key
 //   body: { baseUrl, jobId, stage }
 //
 // This endpoint calls back to Vercel's /api/manifest/worker?stage=<stage>
 // so each pipeline stage runs in its own Vercel serverless invocation.
 
+/** The web app can report a private localhost origin. Use the public app URL
+ *  in that case so the stage callback can reach the web service. */
+function resolveCallbackBaseUrl(baseUrl: string): string {
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/i.test(baseUrl);
+  const configured = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (isLocal && configured) return configured;
+  return baseUrl.replace(/\/+$/, '');
+}
+
 const idempotencyCache = new Map<string, { expiresAt: number; response: Record<string, unknown> }>();
 const IDEMPOTENCY_TTL_MS = 5 * 60 * 1000; // 5 min
-const STAGE_CALLBACK_TIMEOUT_MS = Number(process.env.WORKER_STAGE_CALLBACK_TIMEOUT_MS ?? 65_000);
+const STAGE_CALLBACK_TIMEOUT_MS = Number(process.env.WORKER_STAGE_CALLBACK_TIMEOUT_MS ?? 300_000);
 
 setInterval(() => {
   const now = Date.now();
@@ -111,6 +129,7 @@ app.post('/run-manifest', async (req, res) => {
   }
 
   const secret = getSecret()!;
+  const callbackBaseUrl = resolveCallbackBaseUrl(baseUrl);
   inFlight++;
   const startedAt = new Date().toISOString();
 
@@ -121,7 +140,7 @@ app.post('/run-manifest', async (req, res) => {
     let callbackRes: Response;
     try {
       callbackRes = await fetch(
-        `${baseUrl}/api/manifest/worker?stage=${encodeURIComponent(stage)}`,
+        `${callbackBaseUrl}/api/manifest/worker?stage=${encodeURIComponent(stage)}`,
         {
           method: 'POST',
           headers: {
@@ -158,14 +177,16 @@ app.post('/run-manifest', async (req, res) => {
     res.status(202).json(response);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.error(`[run-manifest] stage=${stage} job=${jobId} error:`, message);
-    res.status(400).json({ error: message });
+    const cause = err instanceof Error ? (err as Error & { cause?: { message?: string; code?: string } }).cause : undefined;
+    const causeText = cause ? ` (cause: ${cause.code || cause.message || String(cause)})` : '';
+    console.error(`[run-manifest] stage=${stage} job=${jobId} callback=${callbackBaseUrl}/api/manifest/worker error:`, message + causeText);
+    res.status(502).json({ error: message, callbackBaseUrl });
   } finally {
     inFlight--;
   }
 });
 
-// ─── /pipeline/execute — Railway-native 25-phase pipeline ────────────────────
+// ─── /pipeline/execute — worker-hosted 25-phase pipeline ─────────────────────
 
 app.get('/pipeline/status/:jobId', async (req, res) => {
   if (!authCheck(req, res)) return;
@@ -197,9 +218,34 @@ app.post('/pipeline/execute', async (req, res) => {
     .finally(() => { inFlight--; });
 });
 
+if (!getSecret()) {
+  console.error('[worker] WARNING: WORKER_SHARED_SECRET / RAILWAY_INTERNAL_SECRET is not set. All stage callbacks will be rejected with 503.');
+}
+
+// Timer: call the web app's manifest maintenance endpoint so stalled jobs resume
+// and queued stages are re-dispatched even when no user polls job status.
+const CRON_SECRET = process.env.CRON_SECRET;
+const MAINTENANCE_URL = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+if (CRON_SECRET && MAINTENANCE_URL) {
+  const INTERVAL_MS = Number(process.env.WORKER_MAINTENANCE_INTERVAL_MS ?? 120_000);
+  setInterval(async () => {
+    try {
+      const res = await fetch(`${MAINTENANCE_URL}/api/cron/manifest`, {
+        headers: { Authorization: `Bearer ${CRON_SECRET}` },
+      });
+      if (!res.ok) console.warn('[worker] manifest maintenance returned HTTP ' + res.status);
+    } catch (err) {
+      console.warn('[worker] manifest maintenance failed:', err instanceof Error ? err.message : String(err));
+    }
+  }, INTERVAL_MS).unref();
+  console.log('Manifest maintenance timer enabled every ' + INTERVAL_MS + 'ms -> ' + MAINTENANCE_URL + '/api/cron/manifest');
+} else {
+  console.warn('[worker] Manifest maintenance timer disabled (set CRON_SECRET and NEXT_PUBLIC_APP_URL).');
+}
+
 const PORT = Number(process.env.PORT || 3001);
 app.listen(PORT, '0.0.0.0', () => {
-  console.log('Railway pipeline server running on port ' + PORT);
+  console.log('Render pipeline worker running on port ' + PORT);
   console.log('CORS origin: ' + allowedOrigin);
   console.log('Max concurrent: ' + MAX_CONCURRENT);
   console.log('Routes: /health /ready /metrics /run-manifest /pipeline/execute /pipeline/status/:id');

@@ -1,9 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, isAuthError } from "@/lib/api-auth";
 import { rateLimit } from "@/lib/rate-limit";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { createManifestation } from "@/lib/manifest/store";
-import { triggerStage } from "@/lib/manifest/chain";
+import { triggerStage, resolvePublicBaseUrl } from "@/lib/manifest/chain";
 import { userCanAccessOrg } from "@/lib/manifest/org-access";
+
+function tooMany(message: string, limit: number, remaining: number, reset: number) {
+  return NextResponse.json(
+    { error: message },
+    {
+      status: 429,
+      headers: {
+        "X-RateLimit-Limit": limit.toString(),
+        "X-RateLimit-Remaining": remaining.toString(),
+        "X-RateLimit-Reset": reset.toString(),
+      },
+    },
+  );
+}
 
 interface ManifestationHandlerOptions {
   maxDuration: number;
@@ -54,6 +69,44 @@ export async function handleManifestationRequest(
     }
   }
 
+  // Per-user and per-org limits on top of the per-IP limit above. They protect
+  // the model budget when many runs start at once.
+  if (userId) {
+    const userLimit = Number(process.env.MANIFEST_USER_RATE_LIMIT ?? 10);
+    const userRl = await rateLimit(`manifest:user:${userId}`, userLimit, 60000);
+    if (!userRl.success) {
+      return tooMany("Too many build requests from this account. Try again in a minute.", userRl.limit, userRl.remaining, userRl.reset);
+    }
+  }
+  if (orgId) {
+    const orgLimit = Number(process.env.MANIFEST_ORG_RATE_LIMIT ?? 20);
+    const orgRl = await rateLimit(`manifest:org:${orgId}`, orgLimit, 60000);
+    if (!orgRl.success) {
+      return tooMany("Too many build requests for this organization. Try again in a minute.", orgRl.limit, orgRl.remaining, orgRl.reset);
+    }
+  }
+
+  // Cap concurrent active builds per user so one account cannot drain credits
+  // or overload the worker.
+  if (userId) {
+    const maxActive = Number(process.env.MANIFEST_MAX_ACTIVE_JOBS ?? 2);
+    try {
+      const { count } = await supabaseAdmin
+        .from("manifestations")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .in("status", ["pending", "running"]);
+      if ((count ?? 0) >= maxActive) {
+        return NextResponse.json(
+          { error: `You already have ${count} active build(s). Wait for one to finish or cancel it before starting another.` },
+          { status: 429 },
+        );
+      }
+    } catch (err) {
+      console.warn("[manifest/handler] active job count failed, continuing:", (err as Error).message);
+    }
+  }
+
   const row = await createManifestation({
     orgId: orgId ?? null,
     userId,
@@ -61,7 +114,7 @@ export async function handleManifestationRequest(
     options: manifestationOptions ?? {},
   });
 
-  const baseUrl = new URL(request.url).origin;
+  const baseUrl = resolvePublicBaseUrl(new URL(request.url).origin);
   // Fire-and-forget: first stage runs in its own serverless invocation.
   const workerSecret = process.env.WORKER_SHARED_SECRET || process.env.RAILWAY_INTERNAL_SECRET;
   const isProd = process.env.NODE_ENV === "production";

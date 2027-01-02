@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+interface FakeRow {
+  id: string;
+  status: string;
+  current_stage: string;
+  updated_at: string;
+  state: Record<string, unknown>;
+  logs: unknown[];
+  error: string | null;
+  project_id: string | null;
+  org_id: string | null;
+  user_id: string | null;
+  prompt: string;
+  options: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  created_at: string;
+}
+
+interface RpcResult {
+  data: unknown;
+  error: { code?: string; message?: string } | null;
+}
+
+const hoisted = vi.hoisted(() => {
+  const db = {
+    row: null as FakeRow | null,
+    updatePatches: [] as Array<Record<string, unknown>>,
+    rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
+    rpcImpl: (_name: string, _args: Record<string, unknown>): Promise<RpcResult> =>
+      Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } }),
+  };
+  return { db };
+});
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/logger", () => ({ logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
+vi.mock("@/lib/supabase/db", () => ({ saveProjectDB: vi.fn() }));
+
+function matches(row: FakeRow, filters: Array<{ op: string; col: keyof FakeRow; value: unknown }>): boolean {
+  return filters.every(({ op, col, value }) => {
+    const current = row[col] as string;
+    if (op === "eq") return current === value;
+    if (op === "lte") return String(current) <= String(value);
+    if (op === "lt") return String(current) < String(value);
+    return true;
+  });
+}
+
+vi.mock("@/lib/supabase/admin", () => {
+  const from = () => ({
+    select: () => {
+      const filters: Array<{ op: string; col: keyof FakeRow; value: unknown }> = [];
+      const query = {
+        eq(col: keyof FakeRow, value: unknown) {
+          filters.push({ op: "eq", col, value });
+          return query;
+        },
+        maybeSingle: async () => {
+          await Promise.resolve();
+          const row = hoisted.db.row;
+          return { data: row && matches(row, filters) ? structuredClone(row) : null, error: null };
+        },
+        single: async () => {
+          await Promise.resolve();
+          const row = hoisted.db.row;
+          return { data: row && matches(row, filters) ? structuredClone(row) : null, error: null };
+        },
+      };
+      return query;
+    },
+    update: (patch: Record<string, unknown>) => {
+      const filters: Array<{ op: string; col: keyof FakeRow; value: unknown }> = [];
+      let wantSelect = false;
+      const apply = () => {
+        hoisted.db.updatePatches.push(structuredClone(patch));
+        if (!hoisted.db.row || !matches(hoisted.db.row, filters)) {
+          return { data: wantSelect ? [] : null, error: null };
+        }
+        hoisted.db.row = { ...hoisted.db.row, ...patch } as FakeRow;
+        return { data: wantSelect ? [{ id: hoisted.db.row.id }] : null, error: null };
+      };
+      const query = {
+        eq(col: keyof FakeRow, value: unknown) {
+          filters.push({ op: "eq", col, value });
+          return query;
+        },
+        lte(col: keyof FakeRow, value: unknown) {
+          filters.push({ op: "lte", col, value });
+          return query;
+        },
+        lt(col: keyof FakeRow, value: unknown) {
+          filters.push({ op: "lt", col, value });
+          return query;
+        },
+        select() {
+          wantSelect = true;
+          return query;
+        },
+        then(resolve: (v: unknown) => void) {
+          // Yield once so overlapping callers read the row before the write lands.
+          Promise.resolve().then(() => resolve(apply()));
+        },
+      };
+      return query;
+    },
+  });
+  const rpc = (name: string, args: Record<string, unknown>) => {
+    hoisted.db.rpcCalls.push({ name, args });
+    return hoisted.db.rpcImpl(name, args);
+  };
+  return { supabaseAdmin: { from, rpc } };
+});
+
+import {
+  claimStageDispatch,
+  heartbeat,
+  tryClaimStage,
+} from "@/lib/manifest/store";
+
+function seedRow(overrides: Partial<FakeRow> = {}): FakeRow {
+  const row: FakeRow = {
+    id: "job-1",
+    status: "running",
+    current_stage: "polish-parallel",
+    updated_at: "2027-01-02T00:00:00.000Z",
+    state: {},
+    logs: [],
+    error: null,
+    project_id: null,
+    org_id: null,
+    user_id: null,
+    prompt: "test",
+    options: {},
+    result: null,
+    created_at: "2027-01-02T00:00:00.000Z",
+    ...overrides,
+  };
+  hoisted.db.row = row;
+  return row;
+}
+
+describe("Manifest store concurrency", () => {
+  beforeEach(() => {
+    hoisted.db.updatePatches.length = 0;
+    hoisted.db.rpcCalls.length = 0;
+    hoisted.db.rpcImpl = () =>
+      Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("heartbeat is timestamp-only and does not write state", async () => {
+    const state = { files: { "src/app/page.tsx": "stage output" }, step: "mid-stage" };
+    const row = seedRow({ state });
+    const before = row.updated_at;
+
+    await heartbeat("job-1");
+
+    expect(hoisted.db.updatePatches).toHaveLength(1);
+    expect(hoisted.db.updatePatches[0]).not.toHaveProperty("state");
+    expect(Object.keys(hoisted.db.updatePatches[0])).toEqual(["updated_at"]);
+    expect(hoisted.db.row!.state).toEqual(state);
+    expect(hoisted.db.row!.updated_at > before).toBe(true);
+  });
+
+  test("heartbeat skips a job that is no longer running", async () => {
+    seedRow({ status: "error", state: { files: { "a.ts": "keep" } } });
+    const before = hoisted.db.row!.updated_at;
+
+    await heartbeat("job-1");
+
+    expect(hoisted.db.row!.updated_at).toBe(before);
+    expect(hoisted.db.row!.state).toEqual({ files: { "a.ts": "keep" } });
+  });
+
+  test("overlapping stage claims let only one caller win", async () => {
+    seedRow();
+
+    const results = await Promise.all([
+      tryClaimStage("job-1", "polish-parallel", 60_000),
+      tryClaimStage("job-1", "polish-parallel", 60_000),
+    ]);
+
+    expect(results.filter((r) => r === "claimed")).toHaveLength(1);
+    expect(results.filter((r) => r === "duplicate")).toHaveLength(1);
+    const active = hoisted.db.row!.state.activeStage as { stage: string; leaseUntil: string };
+    expect(active.stage).toBe("polish-parallel");
+  });
+
+  test("overlapping pending dispatch claims let only one sweep trigger", async () => {
+    const now = Date.now();
+    seedRow({
+      updated_at: new Date(now - 60_000).toISOString(),
+      state: { pendingStage: { stage: "polish-parallel", dueAt: new Date(now - 1000).toISOString(), attempts: 1 } },
+    });
+
+    const [first, second] = await Promise.all([
+      claimStageDispatch("job-1", "polish-parallel", { requireDue: true, graceMs: 30_000 }),
+      claimStageDispatch("job-1", "polish-parallel", { requireDue: true, graceMs: 30_000 }),
+    ]);
+
+    expect([first.claimed, second.claimed].filter(Boolean)).toHaveLength(1);
+    const pending = hoisted.db.row!.state.pendingStage as { attempts: number };
+    expect(pending.attempts).toBe(2);
+  });
+
+  test("stage claim uses the atomic SQL function when it exists", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async (name) => {
+      if (name === "claim_manifestation_stage") return { data: "claimed", error: null };
+      return { data: null, error: { code: "PGRST202", message: "missing" } };
+    };
+
+    const result = await tryClaimStage("job-1", "polish-parallel", 1234);
+
+    expect(result).toBe("claimed");
+    expect(hoisted.db.rpcCalls).toEqual([
+      {
+        name: "claim_manifestation_stage",
+        args: { p_id: "job-1", p_stage: "polish-parallel", p_lease_ms: 1234 },
+      },
+    ]);
+    expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+
+  test("a duplicate stage claim returns duplicate from the SQL function", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async () => ({ data: "duplicate", error: null });
+
+    expect(await tryClaimStage("job-1", "polish-parallel", 1234)).toBe("duplicate");
+    expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+
+  test("dispatch claim uses the atomic SQL function and returns the attempt count", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async (name) => {
+      if (name === "claim_manifestation_dispatch") {
+        return { data: { claimed: true, attempts: 3 }, error: null };
+      }
+      return { data: null, error: { code: "PGRST202", message: "missing" } };
+    };
+
+    const result = await claimStageDispatch("job-1", "polish-parallel", {
+      requireDue: true,
+      graceMs: 2000,
+      leaseMs: 5000,
+    });
+
+    expect(result).toEqual({ claimed: true, attempts: 3, reason: undefined });
+    expect(hoisted.db.rpcCalls).toEqual([
+      {
+        name: "claim_manifestation_dispatch",
+        args: {
+          p_id: "job-1",
+          p_stage: "polish-parallel",
+          p_require_due: true,
+          p_grace_ms: 2000,
+          p_lease_ms: 5000,
+        },
+      },
+    ]);
+    expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+
+  test("a losing dispatch claim from the SQL function does not write", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async () => ({
+      data: { claimed: false, reason: "dispatch_leased" },
+      error: null,
+    });
+
+    const result = await claimStageDispatch("job-1", "polish-parallel", { requireDue: true });
+    expect(result.claimed).toBe(false);
+    expect(result.reason).toBe("dispatch_leased");
+    expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+});
