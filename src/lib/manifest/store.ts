@@ -4,8 +4,6 @@ import { ManifestLog } from "@/lib/types";
 import {
   applyResumeStart,
   applyStageComplete,
-  readActiveStage,
-  readPending,
   readResume,
   resolveResumeStage,
   type FailureAction,
@@ -52,7 +50,7 @@ export interface ManifestationRow {
   created_at: string;
   updated_at: string;
   /** Monotonic row version for atomic compare-and-swap updates. */
-  version?: number;
+  version: number;
 }
 
 function nowIso(now: number = Date.now()): string {
@@ -61,10 +59,6 @@ function nowIso(now: number = Date.now()): string {
 
 function logLine(level: ManifestLog["level"], text: string): ManifestLog {
   return { ts: nowIso(), level, text };
-}
-
-function rowVersion(row: ManifestationRow): number {
-  return typeof row.version === "number" ? row.version : 0;
 }
 
 /**
@@ -129,7 +123,7 @@ export async function appendLog(id: string, level: ManifestLog["level"], text: s
     const row = await loadManifestation(id);
     if (!row) return;
     const next = [...row.logs, logLine(level, text)];
-    if (await casUpdate(id, rowVersion(row), { logs: next })) return;
+    if (await casUpdate(id, row.version, { logs: next })) return;
   }
 }
 
@@ -151,7 +145,7 @@ export async function setStage(
     if (wasCancelled && patch.status !== "complete") return;
 
     const logs = logText ? [...row.logs, logLine("info", logText)] : row.logs;
-    if (await casUpdate(id, rowVersion(row), { current_stage: stage, logs, ...patch })) return;
+    if (await casUpdate(id, row.version, { current_stage: stage, logs, ...patch })) return;
   }
 }
 
@@ -172,14 +166,6 @@ export async function heartbeat(id: string): Promise<void> {
     .lte("updated_at", now);
 }
 
-/** True when the database does not have our lock RPC yet (migration not applied). */
-function isMissingRpc(error: unknown): boolean {
-  const e = error as { code?: string; message?: string } | null;
-  if (!e) return false;
-  if (e.code === "PGRST202" || e.code === "42883") return true;
-  return /could not find the function|function .* does not exist/i.test(e.message ?? "");
-}
-
 function dispatchGraceMs(): number {
   const parsed = parseInt(process.env.MANIFEST_DISPATCH_GRACE_MS ?? "", 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30_000;
@@ -194,80 +180,34 @@ type StageClaimResult = "claimed" | "duplicate" | "cancelled" | "missing";
 
 /**
  * Claim the runner lock for a stage. Uses the atomic Postgres function
- * `claim_manifestation_stage` (row lock with SELECT ... FOR UPDATE). Falls back
- * to compare-and-swap only when the migration is not applied yet.
+ * `claim_manifestation_stage` (row lock with SELECT ... FOR UPDATE).
  */
 export async function tryClaimStage(
   id: string,
   stage: StageName,
   leaseMs: number = Number(process.env.MANIFEST_STAGE_LEASE_MS ?? 6 * 60 * 1000),
 ): Promise<StageClaimResult> {
-  try {
-    const { data, error } = await supabaseAdmin.rpc("claim_manifestation_stage", {
-      p_id: id,
-      p_stage: stage,
-      p_lease_ms: leaseMs,
-    });
-    if (!error && typeof data === "string") {
-      return data as StageClaimResult;
-    }
-    if (error && !isMissingRpc(error)) {
-      throw new Error(`Stage claim RPC failed: ${error.message}`);
-    }
-  } catch (err) {
-    if (!isMissingRpc(err)) throw err;
+  const { data, error } = await supabaseAdmin.rpc("claim_manifestation_stage", {
+    p_id: id,
+    p_stage: stage,
+    p_lease_ms: leaseMs,
+  });
+  if (error) {
+    throw new Error(`Stage claim RPC failed: ${error.message}`);
   }
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const row = await loadManifestation(id);
-    if (!row) return "missing";
-    if (row.status === "complete" || row.status === "error" || row.state?.cancelled === true) {
-      return "cancelled";
-    }
-
-    const lease = readActiveStage(row.state);
-    if (lease && lease.stage === stage && Date.parse(lease.leaseUntil) > Date.now()) {
-      return "duplicate";
-    }
-
-    const now = Date.now();
-    const state = {
-      ...(row.state ?? {}),
-      activeStage: { stage, leaseUntil: new Date(now + leaseMs).toISOString() },
-      pendingStage: null,
-      dispatch: null,
-    };
-    if (await casUpdate(id, rowVersion(row), { state })) return "claimed";
-    // Another writer changed the row. Re-read and try again.
+  if (typeof data !== "string") {
+    throw new Error("Stage claim RPC returned an unexpected result.");
   }
-  throw new Error(`Could not claim stage "${stage}" for job ${id} after 5 attempts.`);
+  return data as StageClaimResult;
 }
 
 export async function releaseStage(id: string, stage: StageName): Promise<void> {
-  try {
-    const { error } = await supabaseAdmin.rpc("release_manifestation_stage", {
-      p_id: id,
-      p_stage: stage,
-    });
-    if (!error) return;
-    if (!isMissingRpc(error)) {
-      console.warn(`[manifest/store] release_manifestation_stage RPC failed: ${error.message}`);
-      return;
-    }
-  } catch (err) {
-    if (!isMissingRpc(err)) {
-      console.warn("[manifest/store] release_manifestation_stage RPC failed:", err);
-      return;
-    }
-  }
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const row = await loadManifestation(id);
-    if (!row) return;
-    const lease = readActiveStage(row.state);
-    if (!lease || lease.stage !== stage) return;
-    const state = { ...(row.state ?? {}), activeStage: null };
-    if (await casUpdate(id, rowVersion(row), { state })) return;
+  const { error } = await supabaseAdmin.rpc("release_manifestation_stage", {
+    p_id: id,
+    p_stage: stage,
+  });
+  if (error) {
+    console.warn(`[manifest/store] release_manifestation_stage RPC failed: ${error.message}`);
   }
 }
 
@@ -287,7 +227,7 @@ export async function saveStageCheckpoint(
     if (row.state?.cancelled === true) return false;
     const state = applyStageComplete(row.state, stage, durationMs);
     const logs = [...row.logs, logLine("info", `Stage "${stage}" completed in ${(durationMs / 1000).toFixed(1)}s.`)];
-    if (await casUpdate(id, rowVersion(row), { state, logs })) return true;
+    if (await casUpdate(id, row.version, { state, logs })) return true;
   }
   return false;
 }
@@ -334,7 +274,7 @@ export async function markStageFailure(
           : `Stage "${stage}" is paused after ${attempt}/${max} attempts. Credits are kept. Resume the job to continue from this stage.`,
       ),
     ];
-    const ok = await casUpdate(id, rowVersion(row), {
+    const ok = await casUpdate(id, row.version, {
       status: action === "retry" ? "running" : "error",
       current_stage: stage,
       error: action === "retry" ? null : message,
@@ -359,7 +299,7 @@ export async function markPaused(
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await loadManifestation(id);
     if (!row) return false;
-    const token = expectedVersion ?? rowVersion(row);
+    const token = expectedVersion ?? row.version;
     const resume = readResume(row.state);
     const state = {
       ...(row.state ?? {}),
@@ -410,7 +350,7 @@ export async function markResumed(
     const row = await loadManifestation(id);
     if (!row) return false;
     if (row.status !== "running" || row.state?.cancelled === true) return false;
-    const token = expectedVersion ?? rowVersion(row);
+    const token = expectedVersion ?? row.version;
     const state = applyResumeStart(row.state, stage);
     const resume = readResume(state);
     state.resume = {
@@ -455,7 +395,7 @@ export async function setPendingStage(
       ...(row.state ?? {}),
       pendingStage: { stage, dueAt: dueAtIso, attempts },
     };
-    if (await casUpdate(id, rowVersion(row), { state })) return;
+    if (await casUpdate(id, row.version, { state })) return;
   }
 }
 
@@ -476,8 +416,7 @@ export interface DispatchClaimResult {
  * Claim the dispatcher lock for a stage and mark it pending. Uses the atomic
  * Postgres function `claim_manifestation_dispatch` (SELECT ... FOR UPDATE), so
  * only one dispatcher (web timer, worker timer, or status poll) can send a
- * stage at a time. Falls back to compare-and-swap only when the migration is
- * not applied yet.
+ * stage at a time.
  */
 export async function claimStageDispatch(
   id: string,
@@ -488,69 +427,25 @@ export async function claimStageDispatch(
   const graceMs = opts.graceMs ?? dispatchGraceMs();
   const leaseMs = opts.leaseMs ?? dispatchLeaseMs();
 
-  try {
-    const { data, error } = await supabaseAdmin.rpc("claim_manifestation_dispatch", {
-      p_id: id,
-      p_stage: stage,
-      p_require_due: requireDue,
-      p_grace_ms: graceMs,
-      p_lease_ms: leaseMs,
-    });
-    if (!error && data) {
-      const result = (typeof data === "string" ? JSON.parse(data) : data) as DispatchClaimResult;
-      return {
-        claimed: Boolean(result.claimed),
-        attempts: Number(result.attempts ?? 0),
-        reason: result.reason,
-      };
-    }
-    if (error && !isMissingRpc(error)) {
-      throw new Error(`Dispatch claim RPC failed: ${error.message}`);
-    }
-  } catch (err) {
-    if (!isMissingRpc(err)) throw err;
+  const { data, error } = await supabaseAdmin.rpc("claim_manifestation_dispatch", {
+    p_id: id,
+    p_stage: stage,
+    p_require_due: requireDue,
+    p_grace_ms: graceMs,
+    p_lease_ms: leaseMs,
+  });
+  if (error) {
+    throw new Error(`Dispatch claim RPC failed: ${error.message}`);
   }
-
-  // Fallback compare-and-swap path (only before the migration is applied).
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const row = await loadManifestation(id);
-    if (!row) return { claimed: false, attempts: 0, reason: "missing" };
-    if (row.status !== "pending" && row.status !== "running") {
-      return { claimed: false, attempts: 0, reason: "not_running" };
-    }
-    if (row.state?.cancelled === true) return { claimed: false, attempts: 0, reason: "cancelled" };
-
-    const now = Date.now();
-    const lease = readActiveStage(row.state);
-    if (lease && lease.stage === stage && Date.parse(lease.leaseUntil) > now) {
-      return { claimed: false, attempts: 0, reason: "runner_active" };
-    }
-    const dispatch = row.state?.dispatch as { stage?: string; leaseUntil?: string } | null | undefined;
-    if (dispatch && typeof dispatch.leaseUntil === "string" && Date.parse(dispatch.leaseUntil) > now) {
-      return { claimed: false, attempts: 0, reason: "dispatch_leased" };
-    }
-    const pending = readPending(row.state);
-    let attempts = 1;
-    if (pending) {
-      if (pending.stage !== stage) return { claimed: false, attempts: 0, reason: "other_pending" };
-      if (requireDue && Date.parse(pending.dueAt) > now) {
-        return { claimed: false, attempts: 0, reason: "not_due" };
-      }
-      attempts = pending.attempts + 1;
-    } else if (requireDue) {
-      return { claimed: false, attempts: 0, reason: "not_pending" };
-    }
-
-    const state = {
-      ...(row.state ?? {}),
-      dispatch: { stage, leaseUntil: new Date(now + leaseMs).toISOString() },
-      pendingStage: { stage, dueAt: new Date(now + graceMs).toISOString(), attempts },
-    };
-    if (await casUpdate(id, rowVersion(row), { state })) {
-      return { claimed: true, attempts };
-    }
+  if (!data) {
+    throw new Error("Dispatch claim RPC returned no data.");
   }
-  return { claimed: false, attempts: 0, reason: "contended" };
+  const result = (typeof data === "string" ? JSON.parse(data) : data) as DispatchClaimResult;
+  return {
+    claimed: Boolean(result.claimed),
+    attempts: Number(result.attempts ?? 0),
+    reason: result.reason,
+  };
 }
 
 export async function listStaleRunning(cutoffIso: string, limit: number): Promise<ManifestationRow[]> {
@@ -608,7 +503,7 @@ export async function resumeManifestation(
       ...row.logs,
       logLine("info", `Manual resume requested from stage "${stage}". Credits are kept; no new charge.`),
     ];
-    const ok = await casUpdate(id, rowVersion(row), {
+    const ok = await casUpdate(id, row.version, {
       status: "running",
       current_stage: stage,
       error: null,
@@ -677,7 +572,7 @@ export async function cancelManifestation(
       activeStage: null,
       dispatch: null,
     };
-    const ok = await casUpdate(id, rowVersion(row), {
+    const ok = await casUpdate(id, row.version, {
       status: "error",
       current_stage: "error",
       error: message,

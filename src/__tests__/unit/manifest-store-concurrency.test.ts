@@ -30,7 +30,7 @@ const hoisted = vi.hoisted(() => {
     rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
     beforeUpdate: null as null | (() => void),
     rpcImpl: (_name: string, _args: Record<string, unknown>): Promise<RpcResult> =>
-      Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } }),
+      Promise.resolve({ data: null, error: { message: "unexpected rpc call" } }),
   };
   return { db };
 });
@@ -152,13 +152,92 @@ function seedRow(overrides: Partial<FakeRow> = {}): FakeRow {
   return row;
 }
 
+function atomicRpc(name: string, args: Record<string, unknown>): Promise<RpcResult> {
+  const row = hoisted.db.row;
+  const now = Date.now();
+  if (name === "claim_manifestation_stage") {
+    if (!row) return Promise.resolve({ data: "missing", error: null });
+    const state = row.state as {
+      cancelled?: boolean;
+      activeStage?: {stage?: string; leaseUntil?: string} | null;
+    };
+    if ((row.status !== "pending" && row.status !== "running") || state.cancelled === true) {
+      return Promise.resolve({ data: "cancelled", error: null });
+    }
+    const active = state.activeStage;
+    if (active?.stage === args.p_stage && Date.parse(active.leaseUntil ?? "") > now) {
+      return Promise.resolve({ data: "duplicate", error: null });
+    }
+    row.state = {
+      ...row.state,
+      activeStage: {
+        stage: args.p_stage,
+        leaseUntil: new Date(now + Number(args.p_lease_ms ?? 0)).toISOString(),
+      },
+      pendingStage: null,
+      dispatch: null,
+    };
+    row.version += 1;
+    row.updated_at = new Date(now).toISOString();
+    return Promise.resolve({ data: "claimed", error: null });
+  }
+  if (name === "claim_manifestation_dispatch") {
+    if (!row) return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "missing" }, error: null });
+    if (row.status !== "pending" && row.status !== "running") {
+      return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "not_running" }, error: null });
+    }
+    const state = row.state as {
+      cancelled?: boolean;
+      activeStage?: {stage?: string; leaseUntil?: string} | null;
+      dispatch?: {stage?: string; leaseUntil?: string} | null;
+      pendingStage?: {stage?: string; dueAt?: string; attempts?: number} | null;
+    };
+    if (state.cancelled === true) {
+      return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "cancelled" }, error: null });
+    }
+    const active = state.activeStage;
+    if (active?.stage === args.p_stage && Date.parse(active.leaseUntil ?? "") > now) {
+      return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "runner_active" }, error: null });
+    }
+    const dispatch = state.dispatch;
+    if (dispatch && Date.parse(dispatch.leaseUntil ?? "") > now) {
+      return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "dispatch_leased" }, error: null });
+    }
+    const pending = state.pendingStage;
+    let attempts = 1;
+    if (pending && typeof pending === "object") {
+      if (pending.stage !== args.p_stage) {
+        return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "other_pending" }, error: null });
+      }
+      if (args.p_require_due && Date.parse(pending.dueAt ?? "") > now) {
+        return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "not_due" }, error: null });
+      }
+      attempts = (pending.attempts ?? 0) + 1;
+    } else if (args.p_require_due) {
+      return Promise.resolve({ data: { claimed: false, attempts: 0, reason: "not_pending" }, error: null });
+    }
+    row.state = {
+      ...row.state,
+      dispatch: { stage: args.p_stage, leaseUntil: new Date(now + Number(args.p_lease_ms ?? 0)).toISOString() },
+      pendingStage: {
+        stage: args.p_stage,
+        dueAt: new Date(now + Number(args.p_grace_ms ?? 0)).toISOString(),
+        attempts,
+      },
+    };
+    row.version += 1;
+    row.updated_at = new Date(now).toISOString();
+    return Promise.resolve({ data: { claimed: true, attempts }, error: null });
+  }
+  return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
+}
+
 describe("Manifest store concurrency", () => {
   beforeEach(() => {
     hoisted.db.updatePatches.length = 0;
     hoisted.db.rpcCalls.length = 0;
     hoisted.db.beforeUpdate = null;
-    hoisted.db.rpcImpl = () =>
-      Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+    hoisted.db.rpcImpl = atomicRpc;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -203,23 +282,17 @@ describe("Manifest store concurrency", () => {
     expect(hoisted.db.row!.version).toBe(1);
   });
 
-  test("a stage claim with a stale version loses and re-reads the row", async () => {
-    seedRow({ state: { files: { "src/app/page.tsx": "old" } } });
-    // Another writer bumps the version and changes state between the first
-    // claim read and its compare-and-swap write.
-    hoisted.db.beforeUpdate = () => {
-      const row = hoisted.db.row!;
-      row.version += 1;
-      row.state = { files: { "src/app/page.tsx": "fresh" } };
-    };
+  test("a stage claim RPC error throws and does not write", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async () => ({
+      data: null,
+      error: { message: "function claim_manifestation_stage does not exist" },
+    });
 
-    const result = await tryClaimStage("job-1", "polish-parallel", 60_000);
-    expect(result).toBe("claimed");
-    // Version 1 from the other writer, 2 from the winning claim write.
-    expect(hoisted.db.row!.version).toBe(2);
-    const state = hoisted.db.row!.state as { files?: Record<string, string>; activeStage?: { stage: string } };
-    expect(state.files?.["src/app/page.tsx"]).toBe("fresh");
-    expect(state.activeStage?.stage).toBe("polish-parallel");
+    await expect(tryClaimStage("job-1", "polish-parallel", 60_000)).rejects.toThrow(
+      /Stage claim RPC failed/,
+    );
+    expect(hoisted.db.updatePatches).toHaveLength(0);
   });
 
   test("overlapping pending dispatch claims let only one sweep trigger", async () => {
@@ -244,7 +317,7 @@ describe("Manifest store concurrency", () => {
     seedRow();
     hoisted.db.rpcImpl = async (name) => {
       if (name === "claim_manifestation_stage") return { data: "claimed", error: null };
-      return { data: null, error: { code: "PGRST202", message: "missing" } };
+      return { data: null, error: { message: "missing" } };
     };
 
     const result = await tryClaimStage("job-1", "polish-parallel", 1234);
@@ -273,7 +346,7 @@ describe("Manifest store concurrency", () => {
       if (name === "claim_manifestation_dispatch") {
         return { data: { claimed: true, attempts: 3 }, error: null };
       }
-      return { data: null, error: { code: "PGRST202", message: "missing" } };
+      return { data: null, error: { message: "missing" } };
     };
 
     const result = await claimStageDispatch("job-1", "polish-parallel", {
@@ -308,6 +381,19 @@ describe("Manifest store concurrency", () => {
     const result = await claimStageDispatch("job-1", "polish-parallel", { requireDue: true });
     expect(result.claimed).toBe(false);
     expect(result.reason).toBe("dispatch_leased");
+    expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+
+  test("a dispatch claim RPC error throws and does not write", async () => {
+    seedRow();
+    hoisted.db.rpcImpl = async () => ({
+      data: null,
+      error: { message: "function claim_manifestation_dispatch does not exist" },
+    });
+
+    await expect(claimStageDispatch("job-1", "polish-parallel", { requireDue: true })).rejects.toThrow(
+      /Dispatch claim RPC failed/,
+    );
     expect(hoisted.db.updatePatches).toHaveLength(0);
   });
 
