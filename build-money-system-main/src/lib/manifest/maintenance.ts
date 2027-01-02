@@ -23,6 +23,7 @@ function toRecoveryRow(row: ManifestationRow): RecoveryRow {
     status: row.status,
     current_stage: row.current_stage,
     updated_at: row.updated_at,
+    version: row.version ?? 0,
     state: (row.state ?? null) as Record<string, unknown> | null,
   };
 }
@@ -43,11 +44,11 @@ export const manifestRecoveryStore: RecoveryStore = {
     const row = await loadManifestation(id);
     return row ? toRecoveryRow(row) : null;
   },
-  async markResumed(id, stage, attempt, max, reason, expectedUpdatedAt) {
-    return markResumed(id, stage, attempt, max, reason, expectedUpdatedAt);
+  async markResumed(id, stage, attempt, max, reason, expectedVersion) {
+    return markResumed(id, stage, attempt, max, reason, expectedVersion);
   },
-  async markPaused(id, stage, message, expectedUpdatedAt) {
-    return markPaused(id, stage, message, expectedUpdatedAt);
+  async markPaused(id, stage, message, expectedVersion) {
+    return markPaused(id, stage, message, expectedVersion);
   },
   async claimStageDispatch(id, stage, opts) {
     const result = await claimStageDispatch(id, stage, opts);

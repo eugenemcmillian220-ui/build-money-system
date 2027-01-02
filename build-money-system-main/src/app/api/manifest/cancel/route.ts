@@ -46,6 +46,12 @@ export async function POST(request: NextRequest) {
       refunded: result.refunded,
     });
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
+    const message = (err as Error).message;
+    const status = message.includes("already complete")
+      ? 409
+      : message.includes("not found")
+        ? 404
+        : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

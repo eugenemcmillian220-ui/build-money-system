@@ -5,7 +5,7 @@
  * with an in-memory fake and check that stalled jobs resume instead of being
  * failed and refunded.
  *
- * Overlapping runs are safe: each candidate read carries its `updated_at` token
+ * Overlapping runs are safe: each candidate read carries its row `version`
  * into a compare-and-swap store call, and pending dispatch goes through an
  * atomic claim (a row lock in Postgres). Only the caller that wins the claim
  * triggers a stage.
@@ -26,6 +26,7 @@ export interface RecoveryRow {
   status: string;
   current_stage: string;
   updated_at: string;
+  version?: number;
   state: Record<string, unknown> | null;
 }
 
@@ -33,17 +34,17 @@ export interface RecoveryStore {
   listStale(cutoffIso: string, limit: number): Promise<RecoveryRow[]>;
   listActive(limit: number): Promise<RecoveryRow[]>;
   load(id: string): Promise<RecoveryRow | null>;
-  /** Compare-and-swap on `expectedUpdatedAt`. Returns false when the row changed. */
+  /** Compare-and-swap on `expectedVersion`. Returns false when the row changed. */
   markResumed(
     id: string,
     stage: StageName,
     attempt: number,
     max: number,
     reason: string,
-    expectedUpdatedAt: string,
+    expectedVersion: number,
   ): Promise<boolean>;
-  /** Compare-and-swap on `expectedUpdatedAt`. Returns false when the row changed. */
-  markPaused(id: string, stage: StageName, message: string, expectedUpdatedAt: string): Promise<boolean>;
+  /** Compare-and-swap on `expectedVersion`. Returns false when the row changed. */
+  markPaused(id: string, stage: StageName, message: string, expectedVersion: number): Promise<boolean>;
   /**
    * Atomic dispatcher claim. Returns true only for the caller that owns the
    * dispatch. `requireDue` is true for the sweep path (pending stage must be
@@ -94,6 +95,7 @@ export async function recoverStaleJobs(
     const fresh = await store.load(row.id);
     if (!fresh || fresh.status !== "running" || fresh.updated_at !== row.updated_at) continue;
     if (isCancelledState(fresh.state)) continue;
+    const expectedVersion = fresh.version ?? 0;
 
     const plan = planStaleRecovery(fresh.state, fresh.current_stage, {
       maxAutoResumes: opts.maxAutoResumes,
@@ -104,7 +106,7 @@ export async function recoverStaleJobs(
         row.id,
         row.current_stage as StageName,
         `Job stalled at stage "${row.current_stage}" with no resumable stage.`,
-        fresh.updated_at,
+        expectedVersion,
       );
       if (won) paused.push(row.id);
       continue;
@@ -117,7 +119,7 @@ export async function recoverStaleJobs(
         plan.attempt,
         plan.max,
         `Job stalled at stage "${plan.stage}" (no update since ${fresh.updated_at}). Auto-resuming attempt ${plan.attempt}/${plan.max}.`,
-        fresh.updated_at,
+        expectedVersion,
       );
       // Only the run that wins the compare-and-swap tries to claim dispatch.
       if (!won) continue;
@@ -130,7 +132,7 @@ export async function recoverStaleJobs(
         row.id,
         plan.stage,
         `Job stalled at stage "${plan.stage}" and used all ${plan.max} auto-resume attempts. Resume it manually.`,
-        fresh.updated_at,
+        expectedVersion,
       );
       if (won) paused.push(row.id);
     }
@@ -190,7 +192,7 @@ export async function sweepPendingJobs(
         row.id,
         pending.stage,
         `Stage "${pending.stage}" could not be dispatched after ${maxAttempts} attempts. Resume it manually.`,
-        fresh.updated_at,
+        fresh.version ?? 0,
       );
       if (won) paused.push(row.id);
       continue;

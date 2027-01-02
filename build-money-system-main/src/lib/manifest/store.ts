@@ -1,9 +1,6 @@
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { logger } from "@/lib/logger";
 import { ManifestLog } from "@/lib/types";
-import { saveProjectDB } from "@/lib/supabase/db";
-import type { Project } from "@/lib/types";
 import {
   applyResumeStart,
   applyStageComplete,
@@ -54,6 +51,8 @@ export interface ManifestationRow {
   project_id: string | null;
   created_at: string;
   updated_at: string;
+  /** Monotonic row version for atomic compare-and-swap updates. */
+  version?: number;
 }
 
 function nowIso(now: number = Date.now()): string {
@@ -64,24 +63,25 @@ function logLine(level: ManifestLog["level"], text: string): ManifestLog {
   return { ts: nowIso(), level, text };
 }
 
-/** Strictly newer timestamp so a compare-and-swap token always changes. */
-function nextUpdatedAt(previous: string): string {
-  const prev = Date.parse(previous);
-  const next = Math.max(Date.now(), Number.isFinite(prev) ? prev + 1 : 0);
-  return new Date(next).toISOString();
+function rowVersion(row: ManifestationRow): number {
+  return typeof row.version === "number" ? row.version : 0;
 }
 
-/** Update a row only when its updated_at still matches the value we read. */
+/**
+ * Atomic compare-and-swap on the integer `version` column. The update matches
+ * only the expected version and increments it, so two writers that read the
+ * same row cannot both win.
+ */
 async function casUpdate(
   id: string,
-  expectedUpdatedAt: string,
+  expectedVersion: number,
   patch: Record<string, unknown>,
 ): Promise<boolean> {
   const { data, error } = await supabaseAdmin
     .from("manifestations")
-    .update({ ...patch, updated_at: nextUpdatedAt(expectedUpdatedAt) })
+    .update({ ...patch, version: expectedVersion + 1, updated_at: nowIso() })
     .eq("id", id)
-    .eq("updated_at", expectedUpdatedAt)
+    .eq("version", expectedVersion)
     .select("id");
   if (error) throw new Error(`Failed to update manifestation: ${error.message}`);
   return Array.isArray(data) && data.length > 0;
@@ -123,39 +123,36 @@ export async function loadManifestation(id: string): Promise<ManifestationRow | 
   return (data as ManifestationRow | null) ?? null;
 }
 
+/** Append a log line with compare-and-swap so concurrent log and state writes are not lost. */
 export async function appendLog(id: string, level: ManifestLog["level"], text: string): Promise<void> {
-  const row = await loadManifestation(id);
-  if (!row) return;
-  const next = [...row.logs, logLine(level, text)];
-  await supabaseAdmin
-    .from("manifestations")
-    .update({ logs: next, updated_at: nowIso() })
-    .eq("id", id);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await loadManifestation(id);
+    if (!row) return;
+    const next = [...row.logs, logLine(level, text)];
+    if (await casUpdate(id, rowVersion(row), { logs: next })) return;
+  }
 }
 
+/**
+ * Stage state writes use compare-and-swap so they cannot overwrite a cancel or
+ * another concurrent state change that landed after the read. A cancelled job
+ * is never moved back to running by a stage that was in flight.
+ */
 export async function setStage(
   id: string,
   stage: ManifestStage,
   patch: Partial<Pick<ManifestationRow, "status" | "state" | "result" | "error" | "project_id">> = {},
   logText?: string,
 ): Promise<void> {
-  const row = await loadManifestation(id);
-  if (!row) return;
-  // A cancelled job must never be moved back to running by a stage that was
-  // already in flight when the cancel arrived.
-  const wasCancelled = (row.state as { cancelled?: boolean } | null)?.cancelled === true;
-  if (wasCancelled && patch.status !== "complete") return;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await loadManifestation(id);
+    if (!row) return;
+    const wasCancelled = (row.state as { cancelled?: boolean } | null)?.cancelled === true;
+    if (wasCancelled && patch.status !== "complete") return;
 
-  const logs = logText ? [...row.logs, logLine("info", logText)] : row.logs;
-  await supabaseAdmin
-    .from("manifestations")
-    .update({
-      current_stage: stage,
-      logs,
-      updated_at: nowIso(),
-      ...patch,
-    })
-    .eq("id", id);
+    const logs = logText ? [...row.logs, logLine("info", logText)] : row.logs;
+    if (await casUpdate(id, rowVersion(row), { current_stage: stage, logs, ...patch })) return;
+  }
 }
 
 /**
@@ -175,10 +172,6 @@ export async function heartbeat(id: string): Promise<void> {
     .lte("updated_at", now);
 }
 
-/**
- * Claim a stage execution with a lease so a duplicate dispatch cannot run the
- * same stage twice at the same time.
- */
 /** True when the database does not have our lock RPC yet (migration not applied). */
 function isMissingRpc(error: unknown): boolean {
   const e = error as { code?: string; message?: string } | null;
@@ -244,7 +237,7 @@ export async function tryClaimStage(
       pendingStage: null,
       dispatch: null,
     };
-    if (await casUpdate(id, row.updated_at, { state })) return "claimed";
+    if (await casUpdate(id, rowVersion(row), { state })) return "claimed";
     // Another writer changed the row. Re-read and try again.
   }
   throw new Error(`Could not claim stage "${stage}" for job ${id} after 5 attempts.`);
@@ -274,7 +267,7 @@ export async function releaseStage(id: string, stage: StageName): Promise<void> 
     const lease = readActiveStage(row.state);
     if (!lease || lease.stage !== stage) return;
     const state = { ...(row.state ?? {}), activeStage: null };
-    if (await casUpdate(id, row.updated_at, { state })) return;
+    if (await casUpdate(id, rowVersion(row), { state })) return;
   }
 }
 
@@ -294,7 +287,7 @@ export async function saveStageCheckpoint(
     if (row.state?.cancelled === true) return false;
     const state = applyStageComplete(row.state, stage, durationMs);
     const logs = [...row.logs, logLine("info", `Stage "${stage}" completed in ${(durationMs / 1000).toFixed(1)}s.`)];
-    if (await casUpdate(id, row.updated_at, { state, logs })) return true;
+    if (await casUpdate(id, rowVersion(row), { state, logs })) return true;
   }
   return false;
 }
@@ -312,43 +305,44 @@ export async function markStageFailure(
   attempt: number,
   max: number,
 ): Promise<void> {
-  const row = await loadManifestation(id);
-  if (!row) return;
-  const resume = readResume(row.state);
-  const state = {
-    ...(row.state ?? {}),
-    resume: {
-      ...resume,
-      failedStage: stage,
-      error: message,
-      pausedAt: nowIso(),
-      attempts: { ...resume.attempts, [stage]: attempt },
-    },
-    activeStage: null,
-    dispatch: null,
-    pendingStage: null,
-  };
-  const logs = [
-    ...row.logs,
-    logLine("error", message),
-    logLine(
-      "info",
-      action === "retry"
-        ? `Stage "${stage}" will auto-resume (attempt ${attempt}/${max}). Charged credits are kept.`
-        : `Stage "${stage}" is paused after ${attempt}/${max} attempts. Credits are kept. Resume the job to continue from this stage.`,
-    ),
-  ];
-  await supabaseAdmin
-    .from("manifestations")
-    .update({
+  for (let attemptNo = 0; attemptNo < 5; attemptNo++) {
+    const row = await loadManifestation(id);
+    if (!row) return;
+    // A cancelled job must not be moved back to running by a late failure.
+    if (row.state?.cancelled === true) return;
+    const resume = readResume(row.state);
+    const state = {
+      ...(row.state ?? {}),
+      resume: {
+        ...resume,
+        failedStage: stage,
+        error: message,
+        pausedAt: nowIso(),
+        attempts: { ...resume.attempts, [stage]: attempt },
+      },
+      activeStage: null,
+      dispatch: null,
+      pendingStage: null,
+    };
+    const logs = [
+      ...row.logs,
+      logLine("error", message),
+      logLine(
+        "info",
+        action === "retry"
+          ? `Stage "${stage}" will auto-resume (attempt ${attempt}/${max}). Charged credits are kept.`
+          : `Stage "${stage}" is paused after ${attempt}/${max} attempts. Credits are kept. Resume the job to continue from this stage.`,
+      ),
+    ];
+    const ok = await casUpdate(id, rowVersion(row), {
       status: action === "retry" ? "running" : "error",
       current_stage: stage,
       error: action === "retry" ? null : message,
       state,
       logs,
-      updated_at: nowIso(),
-    })
-    .eq("id", id);
+    });
+    if (ok) return;
+  }
 }
 
 /**
@@ -360,12 +354,12 @@ export async function markPaused(
   id: string,
   stage: string,
   message: string,
-  expectedUpdatedAt?: string,
+  expectedVersion?: number,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const row = await loadManifestation(id);
     if (!row) return false;
-    const token = expectedUpdatedAt ?? row.updated_at;
+    const token = expectedVersion ?? rowVersion(row);
     const resume = readResume(row.state);
     const state = {
       ...(row.state ?? {}),
@@ -392,9 +386,9 @@ export async function markPaused(
       logs,
     });
     if (ok) return true;
-    // With an explicit token this is a single compare-and-swap attempt: the
+    // With an explicit version this is a single compare-and-swap attempt: the
     // row changed since the caller read it, so do not re-apply stale decisions.
-    if (expectedUpdatedAt) return false;
+    if (expectedVersion !== undefined) return false;
   }
   return false;
 }
@@ -410,13 +404,13 @@ export async function markResumed(
   attempt: number,
   max: number,
   reason: string,
-  expectedUpdatedAt?: string,
+  expectedVersion?: number,
 ): Promise<boolean> {
   for (let attemptNo = 0; attemptNo < 5; attemptNo++) {
     const row = await loadManifestation(id);
     if (!row) return false;
     if (row.status !== "running" || row.state?.cancelled === true) return false;
-    const token = expectedUpdatedAt ?? row.updated_at;
+    const token = expectedVersion ?? rowVersion(row);
     const state = applyResumeStart(row.state, stage);
     const resume = readResume(state);
     state.resume = {
@@ -440,9 +434,9 @@ export async function markResumed(
       logs,
     });
     if (ok) return true;
-    // An explicit token means the caller made a decision from that snapshot.
-    // If the row changed, another run or a heartbeat got there first.
-    if (expectedUpdatedAt) return false;
+    // An explicit version means the caller made a decision from that snapshot.
+    // If the row changed, another run got there first.
+    if (expectedVersion !== undefined) return false;
   }
   return false;
 }
@@ -461,7 +455,7 @@ export async function setPendingStage(
       ...(row.state ?? {}),
       pendingStage: { stage, dueAt: dueAtIso, attempts },
     };
-    if (await casUpdate(id, row.updated_at, { state })) return;
+    if (await casUpdate(id, rowVersion(row), { state })) return;
   }
 }
 
@@ -552,7 +546,7 @@ export async function claimStageDispatch(
       dispatch: { stage, leaseUntil: new Date(now + leaseMs).toISOString() },
       pendingStage: { stage, dueAt: new Date(now + graceMs).toISOString(), attempts },
     };
-    if (await casUpdate(id, row.updated_at, { state })) {
+    if (await casUpdate(id, rowVersion(row), { state })) {
       return { claimed: true, attempts };
     }
   }
@@ -614,7 +608,7 @@ export async function resumeManifestation(
       ...row.logs,
       logLine("info", `Manual resume requested from stage "${stage}". Credits are kept; no new charge.`),
     ];
-    const ok = await casUpdate(id, row.updated_at, {
+    const ok = await casUpdate(id, rowVersion(row), {
       status: "running",
       current_stage: stage,
       error: null,
@@ -683,7 +677,7 @@ export async function cancelManifestation(
       activeStage: null,
       dispatch: null,
     };
-    const ok = await casUpdate(id, row.updated_at, {
+    const ok = await casUpdate(id, rowVersion(row), {
       status: "error",
       current_stage: "error",
       error: message,
@@ -707,62 +701,4 @@ export async function cancelManifestation(
     await appendLog(id, line.level, line.text).catch(() => {});
   }
   return { refunded, alreadyStopped: false };
-}
-
-/**
- * Permanently fail a job. Refunds reserved credits and creates a draft project
- * when no project exists. Used only when a job cannot be resumed or cancelled.
- */
-export async function failManifestation(id: string, message: string): Promise<void> {
-  const row = await loadManifestation(id);
-  const logs = [...(row?.logs ?? []), logLine("error", message)];
-
-  if (row) await refundReservedCredits(row, logs);
-
-  // If no project was created before the failure, create a draft project so the
-  // user always sees an entry on /projects. This ensures that even early-stage
-  // failures (e.g. plan-outline timeout) still produce a visible record.
-  let projectId = row?.project_id ?? null;
-  if (!projectId && row) {
-    try {
-      const state = (row.state ?? {}) as Record<string, unknown>;
-      const mode = (state.mode as string) || ((row.options as Record<string, unknown>)?.mode as string) || "universal";
-      const draftProject = await saveProjectDB({
-        id: crypto.randomUUID(),
-        files: (state.files as Record<string, string>) || {},
-        description: row.prompt,
-        prompt: row.prompt,
-        userId: row.user_id ?? undefined,
-        orgId: row.org_id ?? undefined,
-        createdAt: new Date().toISOString(),
-        manifest: {
-          mode,
-          protocol: (state.protocol as string) || "unknown",
-          strategy: (state.strategyMarkdown as string) || undefined,
-          specSource: "error_fallback",
-        },
-        metadata: { specSource: "error_fallback", failedAtStage: row.current_stage },
-      } as Project);
-      projectId = draftProject.id;
-      logs.push(logLine("info", `Draft project ${projectId} created despite pipeline failure.`));
-    } catch (projErr) {
-      logs.push(logLine("warn", `Failed to create draft project on error: ${(projErr as Error).message}`));
-    }
-  }
-
-  await supabaseAdmin
-    .from("manifestations")
-    .update({
-      status: "error",
-      current_stage: "error",
-      error: message,
-      logs,
-      updated_at: nowIso(),
-      ...(projectId ? { project_id: projectId } : {}),
-    })
-    .eq("id", id);
-
-  if (row) {
-    logger.warn("Manifestation failed", { jobId: id, stage: row.current_stage });
-  }
 }

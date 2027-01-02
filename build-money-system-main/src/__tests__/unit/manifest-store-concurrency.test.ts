@@ -6,6 +6,7 @@ interface FakeRow {
   current_stage: string;
   updated_at: string;
   state: Record<string, unknown>;
+  version: number;
   logs: unknown[];
   error: string | null;
   project_id: string | null;
@@ -27,6 +28,7 @@ const hoisted = vi.hoisted(() => {
     row: null as FakeRow | null,
     updatePatches: [] as Array<Record<string, unknown>>,
     rpcCalls: [] as Array<{ name: string; args: Record<string, unknown> }>,
+    beforeUpdate: null as null | (() => void),
     rpcImpl: (_name: string, _args: Record<string, unknown>): Promise<RpcResult> =>
       Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } }),
   };
@@ -73,6 +75,11 @@ vi.mock("@/lib/supabase/admin", () => {
       const filters: Array<{ op: string; col: keyof FakeRow; value: unknown }> = [];
       let wantSelect = false;
       const apply = () => {
+        const hook = hoisted.db.beforeUpdate;
+        if (hook) {
+          hoisted.db.beforeUpdate = null;
+          hook();
+        }
         hoisted.db.updatePatches.push(structuredClone(patch));
         if (!hoisted.db.row || !matches(hoisted.db.row, filters)) {
           return { data: wantSelect ? [] : null, error: null };
@@ -113,8 +120,12 @@ vi.mock("@/lib/supabase/admin", () => {
 });
 
 import {
+  appendLog,
+  cancelManifestation,
   claimStageDispatch,
   heartbeat,
+  saveStageCheckpoint,
+  setStage,
   tryClaimStage,
 } from "@/lib/manifest/store";
 
@@ -125,6 +136,7 @@ function seedRow(overrides: Partial<FakeRow> = {}): FakeRow {
     current_stage: "polish-parallel",
     updated_at: "2027-01-02T00:00:00.000Z",
     state: {},
+    version: 0,
     logs: [],
     error: null,
     project_id: null,
@@ -144,6 +156,7 @@ describe("Manifest store concurrency", () => {
   beforeEach(() => {
     hoisted.db.updatePatches.length = 0;
     hoisted.db.rpcCalls.length = 0;
+    hoisted.db.beforeUpdate = null;
     hoisted.db.rpcImpl = () =>
       Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
   });
@@ -187,6 +200,26 @@ describe("Manifest store concurrency", () => {
     expect(results.filter((r) => r === "duplicate")).toHaveLength(1);
     const active = hoisted.db.row!.state.activeStage as { stage: string; leaseUntil: string };
     expect(active.stage).toBe("polish-parallel");
+    expect(hoisted.db.row!.version).toBe(1);
+  });
+
+  test("a stage claim with a stale version loses and re-reads the row", async () => {
+    seedRow({ state: { files: { "src/app/page.tsx": "old" } } });
+    // Another writer bumps the version and changes state between the first
+    // claim read and its compare-and-swap write.
+    hoisted.db.beforeUpdate = () => {
+      const row = hoisted.db.row!;
+      row.version += 1;
+      row.state = { files: { "src/app/page.tsx": "fresh" } };
+    };
+
+    const result = await tryClaimStage("job-1", "polish-parallel", 60_000);
+    expect(result).toBe("claimed");
+    // Version 1 from the other writer, 2 from the winning claim write.
+    expect(hoisted.db.row!.version).toBe(2);
+    const state = hoisted.db.row!.state as { files?: Record<string, string>; activeStage?: { stage: string } };
+    expect(state.files?.["src/app/page.tsx"]).toBe("fresh");
+    expect(state.activeStage?.stage).toBe("polish-parallel");
   });
 
   test("overlapping pending dispatch claims let only one sweep trigger", async () => {
@@ -204,6 +237,7 @@ describe("Manifest store concurrency", () => {
     expect([first.claimed, second.claimed].filter(Boolean)).toHaveLength(1);
     const pending = hoisted.db.row!.state.pendingStage as { attempts: number };
     expect(pending.attempts).toBe(2);
+    expect(hoisted.db.row!.version).toBe(1);
   });
 
   test("stage claim uses the atomic SQL function when it exists", async () => {
@@ -275,5 +309,80 @@ describe("Manifest store concurrency", () => {
     expect(result.claimed).toBe(false);
     expect(result.reason).toBe("dispatch_leased");
     expect(hoisted.db.updatePatches).toHaveLength(0);
+  });
+
+  test("cancel retries when state changes concurrently and keeps the new state", async () => {
+    seedRow({ state: { files: { "a.ts": "old" } } });
+    // Simulate another writer changing state and bumping the version between
+    // the cancel read and its first compare-and-swap write.
+    hoisted.db.beforeUpdate = () => {
+      const row = hoisted.db.row!;
+      row.version += 1;
+      row.state = { ...row.state, files: { "a.ts": "old", "b.ts": "concurrent" } };
+    };
+
+    const result = await cancelManifestation("job-1");
+
+    expect(result.alreadyStopped).toBe(false);
+    const state = hoisted.db.row!.state as { cancelled?: boolean; files?: Record<string, string> };
+    expect(state.cancelled).toBe(true);
+    expect(state.files).toEqual({ "a.ts": "old", "b.ts": "concurrent" });
+    expect(hoisted.db.row!.status).toBe("error");
+    // Version 1 from the concurrent writer, 2 from the winning cancel write.
+    expect(hoisted.db.row!.version).toBe(2);
+  });
+
+  test("stage checkpoint retries on a concurrent state change and keeps it", async () => {
+    seedRow({ state: { files: { "a.ts": "old" } } });
+    hoisted.db.beforeUpdate = () => {
+      const row = hoisted.db.row!;
+      row.version += 1;
+      row.state = { ...row.state, files: { "a.ts": "old", "b.ts": "concurrent" } };
+    };
+
+    const saved = await saveStageCheckpoint("job-1", "polish-parallel", 1234);
+
+    expect(saved).toBe(true);
+    const state = hoisted.db.row!.state as {
+      files?: Record<string, string>;
+      checkpoints?: Record<string, { durationMs: number }>;
+    };
+    expect(state.files).toEqual({ "a.ts": "old", "b.ts": "concurrent" });
+    expect(state.checkpoints?.["polish-parallel"]?.durationMs).toBe(1234);
+    expect(hoisted.db.row!.version).toBe(2);
+  });
+
+  test("a stage write does not overwrite a cancel that lands mid-write", async () => {
+    seedRow({ state: { files: { "a.ts": "old" } } });
+    hoisted.db.beforeUpdate = () => {
+      const row = hoisted.db.row!;
+      row.version += 1;
+      row.status = "error";
+      row.state = { ...row.state, cancelled: true, cancelledAt: "2027-01-02T00:01:00.000Z" };
+    };
+
+    await setStage("job-1", "polish-parallel", { status: "running", state: { files: { "a.ts": "stale" } } }, "Stage message");
+
+    const state = hoisted.db.row!.state as { cancelled?: boolean; files?: Record<string, string> };
+    expect(state.cancelled).toBe(true);
+    expect(state.files).toEqual({ "a.ts": "old" });
+    expect(hoisted.db.row!.status).toBe("error");
+    expect(hoisted.db.row!.logs).toHaveLength(0);
+  });
+
+  test("appendLog retries and keeps a concurrent state change", async () => {
+    seedRow({ state: { files: { "a.ts": "old" } } });
+    hoisted.db.beforeUpdate = () => {
+      const row = hoisted.db.row!;
+      row.version += 1;
+      row.state = { ...row.state, files: { "a.ts": "old", "b.ts": "concurrent" } };
+    };
+
+    await appendLog("job-1", "info", "hello");
+
+    const state = hoisted.db.row!.state as { files?: Record<string, string> };
+    expect(state.files).toEqual({ "a.ts": "old", "b.ts": "concurrent" });
+    expect(hoisted.db.row!.logs).toHaveLength(1);
+    expect(hoisted.db.row!.version).toBe(2);
   });
 });

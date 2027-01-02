@@ -20,6 +20,7 @@ function createFakeStore(seed: Array<Partial<FakeJob> & { id: string }>, nowMs: 
       status: "running",
       current_stage: "polish-parallel",
       updated_at: new Date(nowMs - 60 * 60 * 1000).toISOString(),
+      version: 0,
       state: {},
       refunds: 0,
       pausedMessages: [],
@@ -47,22 +48,24 @@ function createFakeStore(seed: Array<Partial<FakeJob> & { id: string }>, nowMs: 
       const j = jobs.get(id);
       return j ? { ...j } : null;
     },
-    async markResumed(id, stage, attempt, max, reason, expectedUpdatedAt) {
+    async markResumed(id, stage, attempt, max, reason, expectedVersion) {
       const j = jobs.get(id);
-      // Compare-and-swap on the snapshot the caller read.
-      if (!j || j.updated_at !== expectedUpdatedAt || j.status !== "running") return false;
+      // Compare-and-swap on the row version the caller read.
+      if (!j || (j.version ?? 0) !== expectedVersion || j.status !== "running") return false;
       if ((j.state as { cancelled?: boolean } | null)?.cancelled === true) return false;
       j.resumedCalls.push({ stage, attempt, max });
       j.status = "running";
       j.current_stage = stage;
-      j.updated_at = new Date(Date.parse(expectedUpdatedAt) + 1).toISOString();
+      j.version = expectedVersion + 1;
+      j.updated_at = new Date(nowMs + 1).toISOString();
       j.state = { ...(j.state ?? {}), lastResumeReason: reason };
       return true;
     },
-    async markPaused(id, stage, message, expectedUpdatedAt) {
+    async markPaused(id, stage, message, expectedVersion) {
       const j = jobs.get(id);
-      if (!j || j.updated_at !== expectedUpdatedAt) return false;
-      j.updated_at = new Date(Date.parse(expectedUpdatedAt) + 1).toISOString();
+      if (!j || (j.version ?? 0) !== expectedVersion) return false;
+      j.version = expectedVersion + 1;
+      j.updated_at = new Date(nowMs + 1).toISOString();
       j.status = "error";
       j.current_stage = stage;
       j.pausedMessages.push(message);
@@ -98,7 +101,8 @@ function createFakeStore(seed: Array<Partial<FakeJob> & { id: string }>, nowMs: 
         dispatch: { stage, leaseUntil: new Date(nowMs + 60_000).toISOString() },
         pendingStage: { stage, dueAt: new Date(nowMs + graceMs).toISOString(), attempts },
       };
-      j.updated_at = new Date(Date.parse(j.updated_at) + 1).toISOString();
+      j.version = (j.version ?? 0) + 1;
+      j.updated_at = new Date(nowMs + 1).toISOString();
       return true;
     },
     trigger(baseUrl, stage, jobId) {
